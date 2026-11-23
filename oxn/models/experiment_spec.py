@@ -425,11 +425,23 @@ class Loadgen(SpecModel):
     """If set, locust runs inside the cluster instead of in the oxn process"""
     namespace: str = "oxn-loadgen"
     """Where the in-cluster locust runs. Outside the SUE's namespace, so its CPU and energy do not count as the SUE's"""
+    image: Optional[str] = None
+    """The image of the in-cluster master and workers, with a tag other than latest, by default the locustio/locust
+    version oxn pins. It runs locust as its entrypoint, like locustio/locust, and has the packages the locust files
+    import, such as locust-plugins and Playwright with a browser"""
 
     @field_validator("data_files")
     @classmethod
     def _data_files_next_to_the_spec(cls, paths: List[str], info: ValidationInfo) -> List[str]:
         return [_resolve_path(path, info) for path in paths]
+
+    @field_validator("image")
+    @classmethod
+    def _pinned_image(cls, image: Optional[str]) -> Optional[str]:
+        # Kubernetes pulls latest images on every start, which fails for imported images and is not reproducible
+        if image is not None and not _has_pinned_tag(image):
+            raise ValueError(f"Expected an image with a tag other than latest, like {image.split(':')[0]}:0.1.0")
+        return image
 
 
 class Experiment(SpecModel):

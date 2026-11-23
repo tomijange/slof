@@ -126,7 +126,7 @@ experiment:
 - **`services`** names the Jaeger and Prometheus services. `target` picks the Prometheus a response reads from: `oxn` for the external stack, `sue` for the one inside the SUE.
 - **`responses`** are the values to record. `left_window` and `right_window` set how far the observation extends before and after a treatment.
 - **`treatments`** run in the listed order unless you pass `--randomize`. Each one has a name, an `action` and `params`, see [Treatments](#treatments).
-- **`loadgen`** configures [Locust](tools/locust.md). With `target` set, `oxn` runs Locust inside the cluster.
+- **`loadgen`** configures [Locust](tools/locust.md). With `target` set, `oxn` runs Locust inside the cluster, in `locustio/locust:2.37.9` or the image in `image`, see [Own image](tools/locust.md#own-image).
 
 ## Matrix
 

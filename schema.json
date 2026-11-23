@@ -1223,6 +1223,28 @@
           ],
           "title": "Namespace",
           "description": "Where the in-cluster locust runs. Outside the SUE's namespace, so its CPU and energy do not count as the SUE's"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The image of the in-cluster master and workers, with a tag other than latest, by default the locustio/locust\nversion oxn pins. It runs locust as its entrypoint, like locustio/locust, and has the packages the locust files\nimport, such as locust-plugins and Playwright with a browser",
+              "title": "Image"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Image",
+          "description": "The image of the in-cluster master and workers, with a tag other than latest, by default the locustio/locust\nversion oxn pins. It runs locust as its entrypoint, like locustio/locust, and has the packages the locust files\nimport, such as locust-plugins and Playwright with a browser"
         }
       },
       "required": [

@@ -42,6 +42,10 @@ In GOXN, `oxn` deploys Locust into the SUE's namespace with an untagged image an
 
 **Now documented in:** [Locust](../tools/locust.md)
 
+```{note}
+[Change 29](29-locust-image.md) lets a spec name another image with `loadgen.image`. `LOCUST_IMAGE` stays the default.
+```
+
 `LOCUST_IMAGE` in `oxn/common/settings.py` names `locustio/locust:2.37.9`, the version `requirements.txt` pins for `oxn` itself, and the templates use it for master and workers. `imagePullPolicy: Always` is gone. A unit test fails when the two versions differ.
 
 **Why.** The untagged image runs whatever Locust version was last published, so two runs of the same spec could use different versions, and the version that checks the locust files in the `oxn` process could differ from the one that runs them.

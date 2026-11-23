@@ -33,6 +33,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 26-spec-relative-paths
 27-deployment-image-treatment
 28-image-deployment-step
+29-locust-image
 ```
 
 ## In order
@@ -67,6 +68,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 26 | [Paths relative to the spec](26-spec-relative-paths.md) | Relative paths of values files, manifests, locust files and data files are resolved against the folder of the spec file. The shipped specs use `../`, and only `oxn setup` has to run from the repository root |
 | 27 | [Deployment image treatment](27-deployment-image-treatment.md) | `deployment_image` changes the image of a container of a deployment before the load and waits until every pod runs it. The `Orchestrator` interface gets `get_image` and `set_image` |
 | 28 | [Image deployment step](28-image-deployment-step.md) | An `image` step builds an image with `docker buildx` for the platforms of the nodes and pushes it, or imports it into the containerd of every node without a registry |
+| 29 | [Locust image of the spec](29-locust-image.md) | `loadgen.image` names the image of the in-cluster Locust, for example one with Playwright and a browser. `oxn` compiles the locust files of an in-cluster run instead of importing them |
 
 ## GOXN and now
 
@@ -91,7 +93,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Experiment variants | One spec file per combination of values, 23 `recommendation_k8_*` specs | A `matrix` section in one spec, one variant per combination, 5 `recommendation_k8_*` specs with 31 variants | [21](21-experiment-matrix.md#the-matrix-section), [22](22-matrix-specs.md#the-specs) | [Experiments](../experiments.md#matrix), [Experiment design](../experiment-design.md#the-specs-and-what-to-compare) |
 | Repetitions | `--times` repeats one spec in a row, a failed run stops the rest and `oxn` exits with 0 | Rounds that interleave the variants, a failed run is torn down and the next starts, exit status 1 | [21](21-experiment-matrix.md#running-the-variants) | [Experiments](../experiments.md#running-a-matrix) |
 | Watching a run | Only the log, responses after the run | `--dashboard`, a live Grafana dashboard per run, kept pinned afterwards | [24](24-live-dashboard.md#the-dashboard) | [Experiments](../experiments.md#live-dashboard) |
-| Load generator in the cluster | In `system-under-evaluation`, so it counts toward the SUE, untagged image, only the first locust file, no metrics, pods outlive a failed run | In `oxn-loadgen`, `locustio/locust:2.37.9`, every locust file and data file, `locust_*` metrics scraped by Prometheus, removed after an error | [25](25-in-cluster-locust.md#own-namespace) | [Locust](../tools/locust.md#managed-by-oxn), [Experiment design](../experiment-design.md#what-gets-measured) |
+| Load generator in the cluster | In `system-under-evaluation`, so it counts toward the SUE, untagged image, only the first locust file, no metrics, pods outlive a failed run | In `oxn-loadgen`, `locustio/locust:2.37.9` or `loadgen.image`, every locust file and data file, `locust_*` metrics scraped by Prometheus, removed after an error | [25](25-in-cluster-locust.md#own-namespace), [29](29-locust-image.md#the-image-field) | [Locust](../tools/locust.md#managed-by-oxn), [Experiment design](../experiment-design.md#what-gets-measured) |
 | Missing data | A response without data aborts the run | It is skipped with a warning | [6](06-skip-missing-responses.md#skipping-responses-without-data) | [Experiments](../experiments.md#results) |
 | Resource accounting | `--accounting` with Docker container statistics | Removed, CPU and energy come from responses | [12](12-remove-docker-compose.md#resource-accounting) | [Experiment design](../experiment-design.md#responses) |
 | Logging | One uncoloured format, some modules on the root logger | Module loggers, coloured console, timings | [7](07-logging.md#console-format) | [Experiments](../experiments.md#running-an-experiment) |
@@ -122,6 +124,7 @@ What the changes so far leave open:
 | `oxn setup` still has to run from the repository root, and the experiment key depends on the spec path as given. | [26](26-spec-relative-paths.md#known-limitations) |
 | The rollout timeout of `deployment_image` is fixed, and other restarts still only warn when a deployment is not ready. | [27](27-deployment-image-treatment.md#known-limitations) |
 | Image steps rebuild on every deploy, `push` has not run against a registry, and `import` is only tested on MicroK8s. | [28](28-image-deployment-step.md#known-limitations) |
+| `oxn` does not notice Locust pods that fail to start, the pods have no resource requests or limits, and the Locust version of an image of the spec is not checked. | [29](29-locust-image.md#known-limitations) |
 
 ## Writing a change page
 

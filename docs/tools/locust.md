@@ -5,7 +5,7 @@ Locust generates load on the SUE during an experiment.
 | | Managed by `oxn` | Helm (manual alternative) |
 |---|---|---|
 | Source | Templates in `oxn/loadgen/kubernetes/` | `deliveryhero/locust` 0.31.6 |
-| Locust version | `locustio/locust:2.37.9`, the version `requirements.txt` pins | 2.15.1, the chart's default |
+| Locust version | `locustio/locust:2.37.9`, the version `requirements.txt` pins, or the image in `loadgen.image` | 2.15.1, the chart's default |
 | Lifetime | Created and removed in each run | Until you uninstall it |
 | Namespace | `oxn-loadgen`, or `loadgen.namespace` of the spec, created if missing | `system-under-evaluation` |
 
@@ -29,7 +29,7 @@ loadgen:
     port: 8080
 ```
 
-`oxn` ships every file in `locust_files` and `data_files` to the cluster in one ConfigMap, mounted into `/home/locust`, and starts master and workers with all locust files. Locust splits the users evenly between their user classes unless a class sets `weight`, and stops if two classes share a name, so the classes are `BasicInteractionUser` and `OtelDemoUser`. A locust file finds its data files next to itself, as `locust_otel_demo.py` does with `people.json`. The paths are relative to the folder of the spec file, and two shipped files cannot have the same name. `oxn` also imports every locust file locally to check it.
+`oxn` ships every file in `locust_files` and `data_files` to the cluster in one ConfigMap, mounted into `/home/locust`, and starts master and workers with all locust files. Locust splits the users evenly between their user classes unless a class sets `weight`, and stops if two classes share a name, so the classes are `BasicInteractionUser` and `OtelDemoUser`. A locust file finds its data files next to itself, as `locust_otel_demo.py` does with `people.json`. The paths are relative to the folder of the spec file, and two shipped files cannot have the same name. `oxn` compiles every locust file locally to check its syntax, but does not import it, as it may need packages that only the image has.
 
 `oxn` also ships `oxn/loadgen/kubernetes/oxn_metrics.py`, which adds `/metrics` to the master's web UI, and a ServiceMonitor with the labels the Prometheus of target `oxn` selects by, read from its Prometheus resource. Prometheus then scrapes what the users saw every 15 s:
 
@@ -40,6 +40,25 @@ loadgen:
 | `locust_users` | Running users |
 
 Query them with `job="locust-master"`. The counters start at zero in every run. After an error or ctrl-c, `oxn` removes the Locust pods, as they run outside the SUE's namespace and would otherwise outlive the run.
+
+## Own image
+
+`loadgen.image` replaces `locustio/locust:2.37.9` for master and workers, for locust files that need more than Locust, such as browser users with locust-plugins and Playwright. The image needs a tag other than `latest` and has to start `locust` as its entrypoint, like `locustio/locust`. An [`image` step](../deployments.md#images) builds it on every deploy:
+
+```yaml
+deployment:
+  steps:
+    - image:
+        name: slof.local/locust-browser:0.1.0
+        context: images/locust-browser
+        delivery: import
+loadgen:
+  image: slof.local/locust-browser:0.1.0
+```
+
+Build it `FROM locustio/locust:2.37.9`, so `oxn_metrics.py` and the HTTP users run on the Locust version `oxn` pins. If the pods cannot start, for example because a package is missing, `oxn` does not notice and the run goes on without load. Check the pods with `kubectl get pods -n oxn-loadgen` when you change the image.
+
+A browser task that locust-plugins reports through `event()` shows up in the `locust_*` metrics with the `method` the task passes as `request_type`. Leave it out of responses about single requests with a matcher such as `method!="BROWSER"`.
 
 ## Deploy with Helm
 

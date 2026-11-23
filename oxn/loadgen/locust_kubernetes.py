@@ -31,7 +31,8 @@ METRICS_FILE = os.path.join(TEMPLATES_DIR, "oxn_metrics.py")
 METRICS_TARGET = "oxn"
 """The Prometheus target that scrapes the metrics of the in-cluster Locust"""
 LOCUST_DIR = "/home/locust"
-"""Where the pods mount the ConfigMap with the locust files, the working directory of the locustio/locust image"""
+"""Where the pods mount the ConfigMap with the locust files, the working directory of the locustio/locust image.
+The pods start locust with absolute paths, so an image of the spec may have another working directory"""
 
 
 class LocustKubernetesLoadgenerator(BaseLoadGenerator):
@@ -55,6 +56,7 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
         self.locust_files = loadgen_section.locust_files
         self.data_files = loadgen_section.data_files
         self.namespace = loadgen_section.namespace
+        self.image = loadgen_section.image or LOCUST_IMAGE
         self.deployed: List[str] = []
         """The manifests start() applied in the cluster, removed by stop() and kill()"""
 
@@ -84,9 +86,13 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
             self.env = Environment(user_classes=[], host=f"http://{self.base_address}:{self.port}")
             self.env.create_local_runner()
 
-        # Load locust files locally (to register user classes) even if running in Kubernetes.
         for locust_file in self.locust_files:
             path = locust_file.path
+            if self.target:
+                # The pods run the locust files in the image of the spec, which may have packages that oxn lacks,
+                # such as Playwright. Only check that they are Python.
+                self._check_locust_file(path)
+                continue
             locust_module = self._load_locust_file(path)
             for user_class in dir(locust_module):
                 user_class_instance = getattr(locust_module, user_class)
@@ -95,10 +101,17 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
                     and issubclass(user_class_instance, HttpUser)
                     and user_class_instance is not HttpUser
                 ):
-                    if not self.target:
-                        assert self.env is not None
-                        self.env.user_classes.append(user_class_instance)
+                    assert self.env is not None
+                    self.env.user_classes.append(user_class_instance)
                     logger.info(f"Added user class {user_class_instance.__name__} from {path}")
+
+    def _check_locust_file(self, path: str) -> None:
+        """Compile a locust file without running it, so a syntax error stops the run before anything is deployed"""
+        try:
+            with open(path, "r") as fp:
+                compile(fp.read(), path, "exec")
+        except (OSError, SyntaxError) as e:
+            raise LocustException(f"Could not read locust file {path}: {e}") from e
 
     def _load_locust_file(self, path):
         """Load a locust file from the specified path."""
@@ -142,7 +155,7 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
         metrics of the master.
         """
         jinja_env = JinjaEnvironment(loader=FileSystemLoader(TEMPLATES_DIR), trim_blocks=True, lstrip_blocks=True)
-        common = {"namespace": self.namespace, "image": LOCUST_IMAGE}
+        common = {"namespace": self.namespace, "image": self.image}
         manifests = {
             "configmap": jinja_env.get_template("configmap.yaml").render(files=self._shipped_files(), **common),
             "master": jinja_env.get_template("master.yaml").render(

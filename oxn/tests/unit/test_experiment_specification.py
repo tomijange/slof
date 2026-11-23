@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -334,6 +335,40 @@ class LocustManifestTest(unittest.TestCase):
         ]
         with self.assertRaises(LocustException):
             self.generator._shipped_files()
+
+    def test_the_image_of_the_spec_replaces_the_pinned_one(self):
+        (variant,) = load_variants(os.path.join(REPO_ROOT, "experiments", "test.yml"))
+        variant.spec.experiment.loadgen.image = "slof.local/locust-browser:0.1.0"
+        generator = LocustKubernetesLoadgenerator(orchestrator=self.orchestrator, config=variant.spec)
+        manifests = {name: yaml.safe_load(text) for name, text in generator._generate_k8s_yaml().items()}
+        for name in ("master", "worker"):
+            (container,) = manifests[name]["spec"]["template"]["spec"]["containers"]
+            with self.subTest(name=name):
+                self.assertEqual(container["image"], "slof.local/locust-browser:0.1.0")
+
+    def test_the_spec_rejects_an_image_without_a_pinned_tag(self):
+        raw = yaml.safe_load(kubernetes_experiment)
+        for image in ("locustio/locust", "locustio/locust:latest"):
+            raw["experiment"]["loadgen"]["image"] = image
+            with self.subTest(image=image), self.assertRaises(OxnException):
+                validate_syntax(raw)
+
+    def _generator_for(self, source: str) -> LocustKubernetesLoadgenerator:
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fp:
+            fp.write(source)
+        self.addCleanup(os.remove, fp.name)
+        (variant,) = load_variants(os.path.join(REPO_ROOT, "experiments", "test.yml"))
+        variant.spec.experiment.loadgen.locust_files[0].path = fp.name
+        return LocustKubernetesLoadgenerator(orchestrator=self.orchestrator, config=variant.spec)
+
+    def test_in_the_cluster_locust_files_are_compiled_but_not_run(self):
+        # only the image of the pods has the packages, so oxn must not import them
+        generator = self._generator_for("import a_package_only_the_image_has\nraise SystemExit(1)\n")
+        self.assertIsNotNone(generator.target)
+
+    def test_in_the_cluster_a_locust_file_with_a_syntax_error_is_rejected(self):
+        with self.assertRaises(LocustException):
+            self._generator_for("def broken(:\n")
 
     def test_the_user_classes_of_the_shipped_files_have_distinct_names(self):
         # locust stops with "Duplicate user class names" otherwise

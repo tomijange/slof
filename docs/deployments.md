@@ -75,7 +75,7 @@ Relative paths in `values`, `paths`, `context` and `dockerfile` are resolved aga
 
 ## Images
 
-An `image` step builds an image with `docker buildx build` and makes it available to the cluster. It does not change any workload: the [`deployment_image` treatment](experiments.md#built-in-treatments) or the values of a Helm step make pods use it. A step's `name` needs a tag other than `latest`, because Kubernetes pulls `latest` on every start.
+An `image` step builds an image with `docker buildx build` and makes it available to the cluster. It does not change any workload: the [`deployment_image` treatment](experiments.md#built-in-treatments), the values of a Helm step or [`loadgen.image`](tools/locust.md#own-image) make pods use it. A step's `name` needs a tag other than `latest`, because Kubernetes pulls `latest` on every start.
 
 | `delivery` | What happens | Needs |
 |---|---|---|
