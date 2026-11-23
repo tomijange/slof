@@ -1,7 +1,7 @@
 """Corrupt network packets of a workload with tc netem"""
 
 from oxn.models.treatment_params import NetworkParams, PercentString
-from oxn.treatments.runtime.netem import NetemTreatment
+from oxn.treatments.fault.netem import NetemTreatment
 
 
 class PacketCorruptionParams(NetworkParams):

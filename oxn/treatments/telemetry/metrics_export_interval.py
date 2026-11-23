@@ -5,7 +5,7 @@ import time
 from typing import Optional
 
 from oxn.common.utils import time_string_to_seconds, to_milliseconds
-from oxn.models.treatment import CompileTimeTreatment
+from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import PodSelectorParams, TimeString
 
 logger = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ class MetricsExportIntervalParams(PodSelectorParams):
         return to_milliseconds(time_string_to_seconds(self.interval))
 
 
-class MetricsExportIntervalTreatment(CompileTimeTreatment[MetricsExportIntervalParams]):
+class MetricsExportIntervalTreatment(Treatment[MetricsExportIntervalParams]):
     """
     Modify the OTEL_METRICS_EXPORT interval for a given container
 

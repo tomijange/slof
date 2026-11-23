@@ -72,19 +72,20 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-    deploy["Deploy the spec's deployment section"] --> compile["Apply compile-time treatments<br/>sampling, export interval, scrape interval<br/>(the affected pods restart)"]
+    deploy["Deploy the spec's deployment section"] --> compile["Apply the setup treatments<br/>sampling, export interval, scrape interval<br/>(the affected pods restart)"]
     compile --> ready["Wait until the SUE is ready"]
     ready --> load["Start Locust: t = 0"]
     load --> left["Wait for the longest left window<br/>7 minutes under load"]
-    left --> runtime["Run the runtime treatments one after another<br/>empty or delay, 60 minutes"]
-    runtime --> right["Wait for the longest right window<br/>2 minutes"]
+    left --> runtime["Run the load treatments one after another<br/>empty or delay, 60 minutes"]
+    runtime --> clean["Clean the treatments still in place"]
+    clean --> right["Wait for the longest right window<br/>2 minutes"]
     right --> observe["Query every response for its window"]
     observe --> stop["Stop Locust"]
     stop --> store["Label the rows, write store.h5 and the report"]
     store --> teardown["Tear down, unless --keep-sue"]
 ```
 
-For the `recommendation_*` specs this gives the following timeline. The axis counts hours and minutes from the start of the response windows, 7 minutes before the load starts. The bar names give the times relative to the start of the load (t = 0). The compile-time bar starts at 00:05 only as an example, because its real start depends on how long the deployment takes.
+For the `recommendation_*` specs this gives the following timeline. The axis counts hours and minutes from the start of the response windows, 7 minutes before the load starts. The bar names give the times relative to the start of the load (t = 0). The setup bar starts at 00:05 only as an example, because its real start depends on how long the deployment takes.
 
 ```mermaid
 gantt
@@ -94,9 +95,9 @@ gantt
     section Load
         Locust under load, t = 0 to 69 min                : 00:07, 01:16
     section Treatments
-        Compile-time treatments, from before t = 0 to 67 min : 00:05, 01:14
+        Setup treatments, from before t = 0 to 67 min     : 00:05, 01:14
         Wait for the left window, 0 to 7 min              : 00:07, 00:14
-        Runtime treatment, empty or delay, 7 to 67 min    : active, 00:14, 01:14
+        Load treatment, empty or delay, 7 to 67 min       : active, 00:14, 01:14
         Right window, 67 to 69 min                        : 01:14, 01:16
     section Responses
         Most responses, -7 to 69 min                      : 00:00, 01:16
@@ -107,17 +108,17 @@ gantt
 |---|---|
 | −7 min | Most response windows start. The load is not running yet. If deploying took less than 7 minutes, this part also covers the time before the SUE existed. |
 | 0 | Locust starts and spawns 500 users at 50 per second, so all users run after 10 seconds |
-| 0 to 7 min | `oxn` waits for the longest left window. The SUE runs under load with no runtime treatment. |
-| 7 to 67 min | The runtime treatment runs: 60 minutes of `empty`, or 60 minutes of `delay` |
+| 0 to 7 min | `oxn` waits for the longest left window. The SUE runs under load with no load treatment. |
+| 7 to 67 min | The load treatment runs: 60 minutes of `empty`, or 60 minutes of `delay`. Then `oxn` cleans the setup treatments |
 | 67 to 69 min | `oxn` waits for the longest right window |
 | about 69 min | `oxn` queries all responses, then stops Locust. Locust's `run_time` of 70 minutes is only an upper limit. |
 
 ### Windows and labels
 
-- **Windows.** A response covers the time from `left_window` before the load started until `right_window` after the last runtime treatment ended. The windows are not measured from each treatment. With `step: 30`, a metric response has one row every 30 seconds.
+- **Windows.** A response covers the time from `left_window` before the load started until `right_window` after the load treatments are done and every treatment is cleaned. The windows are not measured from each treatment. With `step: 30`, a metric response has one row every 30 seconds.
 - **Labels.** Each treatment adds a column to every response, named after the treatment. Rows inside the treatment's time span get the treatment's name, all others get `NoTreatment`.
-  - A runtime treatment spans exactly its 60 minutes, so its column separates the treated phase from the phases before and after it.
-  - A compile-time treatment spans from its injection, before the load, until the runtime treatments end. Its column marks almost the whole run, so analyses should split the data by the runtime treatment's column.
+  - A load treatment with a `duration` spans exactly that time, here 60 minutes, so its column separates the treated phase from the phases before and after it. A load treatment without a `duration` spans from its injection until the load treatments are done.
+  - A setup treatment spans from its injection, before the load, until the load treatments are done. Its column marks almost the whole run, so analyses should split the data by the load treatment's column.
 
 ## The specs and what to compare
 
@@ -131,7 +132,7 @@ The experiments are five specs, each with a [matrix](experiments.md#matrix). The
 | `recommendation_k8_fault.yml` | `fault`: none, delay. `telemetry`: defaults, sampling_5, sampling_10, export_1s | 8 | `fault=none` of the same telemetry |
 | `recommendation_k8_minimal.yml` | `telemetry`: sampling_10, sampling_50, export_1s | 3 | The matching variants of the other specs, for fewer responses |
 
-Every variant deploys the SUE from scratch, runs a 60 minute runtime treatment under 70 minutes of load, and records the same responses as the other variants of its spec. A run of all five specs is 31 runs, about 36 hours of load. Each spec's header comment describes its axes.
+Every variant deploys the SUE from scratch, runs a 60 minute load treatment under 70 minutes of load, and records the same responses as the other variants of its spec. A run of all five specs is 31 runs, about 36 hours of load. Each spec's header comment describes its axes.
 
 ### Trace sampling
 
@@ -151,7 +152,7 @@ Every variant deploys the SUE from scratch, runs a 60 minute runtime treatment u
 
 ### Fault
 
-`fault=delay` in `recommendation_k8_fault.yml` adds 45 ms ± 45 ms of latency on the recommendation pod for the 60 minutes of the runtime treatment, `fault=none` runs an empty treatment instead. The `telemetry` axis sets what the SUE observes:
+`fault=delay` in `recommendation_k8_fault.yml` adds 45 ms ± 45 ms of latency on the recommendation pod for the 60 minutes of the load treatment, `fault=none` runs an empty treatment instead. The `telemetry` axis sets what the SUE observes:
 
 | Level | Treatments before the load |
 |---|---|
@@ -173,7 +174,7 @@ Besides the usual responses, all variants record frontend and recommendation tra
 | `recommendation_k8_fault.yml` against the other specs | The fault spec does not set the scrape interval, and records the trace responses |
 | `recommendation_k8_minimal.yml` against the other specs | Fewer responses, and `export_1s` only for the recommendation service |
 
-Compile-time treatments restart the pods they change, so the restarts are part of each comparison too. Within a spec, all variants restart the same pods, except for the `telemetry` axes, whose levels set different treatments. Comparing only rows labelled with the runtime treatment leaves the restarts out.
+Setup treatments restart the pods they change, so the restarts are part of each comparison too. Within a spec, all variants restart the same pods, except for the `telemetry` axes, whose levels set different treatments. Comparing only rows labelled with the load treatment leaves the restarts out.
 
 ### Specs before the matrix
 

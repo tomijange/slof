@@ -24,6 +24,7 @@ matrix:
       treatments:
         - probabilistic_head_sampling_rate:
             action: kube_probl
+            stage: setup
             params:
               sampling_percentage: 10.0
               hash_seed: 22
@@ -31,6 +32,7 @@ matrix:
       treatments:
         - probabilistic_head_sampling_rate:
             action: kube_probl
+            stage: setup
             params:
               sampling_percentage: 50.0
               hash_seed: 22
@@ -38,6 +40,7 @@ matrix:
       treatments:
         - ensure_otel_metric_interval:
             action: kubernetes_otel_metrics_interval
+            stage: setup
             params:
               namespace: system-under-evaluation
               label_selector: app.kubernetes.io/component
@@ -93,8 +96,7 @@ experiment:
     - ${{ telemetry.treatments }}
     - empty_treatment:
         action: empty
-        params:
-          duration: 60m
+        duration: 60m
   sue:
     exclude: [loadgenerator]
     required:

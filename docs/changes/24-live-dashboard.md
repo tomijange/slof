@@ -43,6 +43,10 @@ In GOXN, the responses of a run are only visible after it ends, in `store.h5` an
 | The responses are observed | Pins it to the observed window and turns off the refresh |
 | `Engine.teardown` of a failed or interrupted run | Pins it to the end of the right window if the load ended, else to the time of the teardown |
 
+```{note}
+[Change 31](31-treatment-stages.md#the-runner-owns-the-timing) renames `execute_runtime_treatments` to `run_load_treatments`. `on_change` fires when a load treatment starts and ends.
+```
+
 The uid of a datasource is derived from the namespace and name of its Prometheus, not from the target, so a dashboard keeps reading from the same Prometheus even if a later spec gives its target to another one. Datasources go to the namespace of Grafana because the datasource sidecar only watches that namespace.
 
 Without Grafana, `oxn` logs a warning and writes nothing more for that run. A failed write is a warning too. The dashboard never stops a run.

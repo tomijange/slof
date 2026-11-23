@@ -28,8 +28,7 @@ experiment_spec_mock = """
       treatments:
          - empty_treatment:
             action: empty
-            params:
-                duration: 30s
+            duration: 30s
       sue:
         exclude: [loadgenerator]
         include: [otelcol]
@@ -91,7 +90,7 @@ experiment:
   treatments:
     - empty_treatment:
         action: empty
-        params: {duration: 1m}
+        duration: 1m
   sue:
     exclude: [loadgenerator]
     required: [{namespace: monitoring, name: grafana}, {namespace: monitoring, name: node-exporter}]

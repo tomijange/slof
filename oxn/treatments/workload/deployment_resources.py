@@ -8,7 +8,7 @@ from typing import Annotated, Dict, List, Optional
 from pydantic import AfterValidator, BeforeValidator, Field, model_validator
 
 from oxn.common.errors import OxnException
-from oxn.models.treatment import CompileTimeTreatment
+from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import PodSelectorParams, TreatmentParams
 from oxn.models.workload import ContainerResources
 
@@ -146,7 +146,7 @@ def requests_above_limits(resources: ContainerResources) -> List[str]:
     return problems
 
 
-class DeploymentResourcesTreatment(CompileTimeTreatment[DeploymentResourcesParams]):
+class DeploymentResourcesTreatment(Treatment[DeploymentResourcesParams]):
     """
     Will change the CPU and memory requests and limits of a container of a workload and back to the ones before.
     """

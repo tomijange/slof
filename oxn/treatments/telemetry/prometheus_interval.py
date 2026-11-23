@@ -2,7 +2,7 @@
 
 import logging
 
-from oxn.models.treatment import CompileTimeTreatment
+from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import PrometheusDuration, TreatmentParams
 
 logger = logging.getLogger(__name__)
@@ -16,7 +16,7 @@ class PrometheusIntervalParams(TreatmentParams):
     scrape_timeout: PrometheusDuration
 
 
-class PrometheusIntervalTreatment(CompileTimeTreatment[PrometheusIntervalParams]):
+class PrometheusIntervalTreatment(Treatment[PrometheusIntervalParams]):
     """
     Treatment to change the global scrape interval of a Prometheus instance.
 

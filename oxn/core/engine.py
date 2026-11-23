@@ -40,9 +40,9 @@ class Phase(Enum):
     ORCHESTRATION = "orchestration"
     """The SUE is being deployed"""
     PREPARATION = "preparation"
-    """Compile-time treatments, readiness and precondition checks on the deployed SUE"""
+    """Setup treatments, readiness and precondition checks on the deployed SUE"""
     LOAD = "load"
-    """The load generator is starting or running, runtime treatments run and responses are observed"""
+    """The load generator is starting or running, load treatments run and responses are observed"""
     REPORTING = "reporting"
     """The load generator has stopped, responses are stored and reported"""
     TEARDOWN = "teardown"
@@ -150,7 +150,6 @@ class Engine:
         self,
         runs=None,
         orchestration_timeout: float = 60,
-        randomize=False,
         randomize_variants=False,
     ):
         """
@@ -171,7 +170,7 @@ class Engine:
             logger.info(f"Experiment {name}")
             run_start = time.monotonic()
             try:
-                self._run_once(experiment, orchestration_timeout=orchestration_timeout, randomize=randomize)
+                self._run_once(experiment, orchestration_timeout=orchestration_timeout)
             except OxnException as e:
                 if self.fail_fast:
                     raise
@@ -191,7 +190,7 @@ class Engine:
                 explanation="; ".join(failed),
             )
 
-    def _run_once(self, experiment: ExperimentVariant, orchestration_timeout: float, randomize: bool):
+    def _run_once(self, experiment: ExperimentVariant, orchestration_timeout: float):
         """Deploy, prepare, load, observe, store and tear down one run of one variant"""
         run_start = time.monotonic()
         self.spec = experiment.spec
@@ -202,7 +201,6 @@ class Engine:
             config=self.spec,
             config_filename=self.config,
             treatment_registry=self.treatment_registry,
-            random_treatment_order=randomize,
             orchestrator=self.orchestrator,
             variant=experiment.variant,
         )
@@ -212,10 +210,10 @@ class Engine:
         self._enter(Phase.ORCHESTRATION)
         self.orchestrator.orchestrate()
         self._enter(Phase.PREPARATION)
-        # compile-time treatments patch the deployed SUE, so they run after orchestration
-        self.runner.execute_compile_time_treatments()
+        # setup treatments patch the deployed SUE, so they run after orchestration
+        self.runner.apply_setup_treatments()
         if not self.orchestrator.ready(expected_services=None, timeout=orchestration_timeout):
-            self.runner.clean_compile_time_treatments()
+            self.runner.clean_treatments()
             raise OrchestrationException(
                 message="Error while building the sue",
                 explanation=f"Could not build the sue within {orchestration_timeout}",
@@ -241,12 +239,12 @@ class Engine:
             self.run_dashboard = RunDashboard(orchestrator=self.orchestrator, runner=self.runner)
             self.run_dashboard.start()
         on_change = self.run_dashboard.update if self.run_dashboard is not None else None
-        self.runner.execute_runtime_treatments(on_change=on_change)
-        self.runner.clean_compile_time_treatments()
+        self.runner.run_load_treatments(on_change=on_change)
+        self.runner.clean_treatments()
         self.runner.experiment_end = utc_timestamp()
         self.runner.observer.experiment_end = self.runner.experiment_end
         if self.run_dashboard is not None:
-            # shows the end of the compile-time treatments, and stays live while the right window passes
+            # shows the end of the treatments cleaned with the load, and stays live while the right window passes
             self.run_dashboard.update()
         self.runner.observe_response_variables()
         self._finish_dashboard()

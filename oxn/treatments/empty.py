@@ -1,19 +1,19 @@
 """Treatments that only observe the SUE"""
 
-import time
-
-from oxn.models.treatment import RuntimeTreatment
-from oxn.models.treatment_params import DurationParams
+from oxn.models.treatment import Treatment
+from oxn.models.treatment_params import TreatmentParams
 from oxn.treatments.kubernetes import KubernetesTreatment
 
 
-class EmptyParams(DurationParams):
-    """Params of empty and empty_kubernetes: only how long to wait"""
+class EmptyParams(TreatmentParams):
+    """Params of empty and empty_kubernetes: none, the duration of the spec entry says how long to observe"""
 
 
-class EmptyTreatment(RuntimeTreatment[EmptyParams]):
+class EmptyTreatment(Treatment[EmptyParams]):
     """
     Empty treatment to represent a simple observation of response variables
+
+    It changes nothing. With a duration in the spec, it marks that time in the data, for example as a baseline.
     """
 
     action = "empty"
@@ -23,7 +23,7 @@ class EmptyTreatment(RuntimeTreatment[EmptyParams]):
         pass
 
     def inject(self) -> None:
-        time.sleep(self.params.duration_seconds)
+        pass
 
     def preconditions(self) -> bool:
         return True

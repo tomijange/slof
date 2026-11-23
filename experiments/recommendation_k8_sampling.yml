@@ -371,15 +371,16 @@ experiment:
   treatments:
     - probabilistic_head_sampling_rate:
         action: kube_probl
+        stage: setup
         params:
           sampling_percentage: ${{ sampling }}
           hash_seed: 22
     - empty_treatment:
         action: empty
-        params:
-          duration: 60m
+        duration: 60m
     - prometheus_scrape_interval:
         action: kubernetes_prometheus_interval
+        stage: setup
         params:
           interval: 60s
           evaluation_interval: 30s

@@ -1,9 +1,10 @@
 """
 Purpose: Defines the base classes for treatments.
-Functionality: Provides an abstract base class Treatment with methods to be implemented by subclasses,
-and RuntimeTreatment and CompileTimeTreatment, which decide is_runtime() for them. Each treatment declares its
-action key and the model of its params, see oxn/models/treatment_params.py.
-Connection: Used as base classes for the treatment implementations in oxn/treatments/runtime and oxn/treatments/compile_time.
+Functionality: Provides the abstract base class Treatment. A treatment applies a change in inject() and reverts it in
+    clean(). When that happens is up to the spec and the runner, not the treatment. Each treatment declares its action
+    key and the model of its params, see oxn/models/treatment_params.py.
+Connection: Base class of the treatment implementations in oxn/treatments/, which oxn.core.runner.ExperimentRunner
+    applies in the stage and order of the spec.
 """
 
 import abc
@@ -26,6 +27,10 @@ P = TypeVar("P", bound=TreatmentParams)
 class Treatment(abc.ABC, Generic[P]):
     """
     Base class of all treatments
+
+    A treatment applies its change in inject() and reverts it in clean(), and returns from both as soon as that is done.
+    The spec decides when the runner calls them: before the load or while it runs, after a wait, and for how long. See
+    oxn.models.experiment_spec.TreatmentDescription.
 
     A subclass sets action, the key that selects it in the experiment specification, and Params, the model of its
     params section. The spec validates the params with that model while parsing, before anything is deployed, so a
@@ -109,8 +114,7 @@ class Treatment(abc.ABC, Generic[P]):
         Preconditions can be anything that is required for the treatment to successfully execute,
         such as third-party software. An implementation of this message should populate the messages
         instance variable to provide helpful error messages in case of unmet preconditions.
-        Implementations for runtime treatments of this method can depend on a provisioned SUE,
-        while implementations for compile time treatments cannot.
+        The runner checks them after the deploy and the setup treatments, before the load starts.
 
         :return: A boolean indicating if the preconditions for this treatment are met
         """
@@ -120,7 +124,9 @@ class Treatment(abc.ABC, Generic[P]):
     @abc.abstractmethod
     def inject(self) -> None:
         """
-        Inject the treatment. This method takes no arguments, it reads its arguments from self.params.
+        Apply the treatment and return. This method takes no arguments, it reads its arguments from self.params.
+
+        It does not wait for the treatment to take its time, the runner does, see TreatmentDescription.duration.
 
         :return: None
         """
@@ -129,27 +135,10 @@ class Treatment(abc.ABC, Generic[P]):
     @abc.abstractmethod
     def clean(self) -> None:
         """
-        Clean any residual effects of the treatment injection.
+        Revert what inject changed. The runner calls it after the treatment's duration or when the load ends.
         :return:
         """
         logger.info(f"Cleaning treatment {self.name}")
-
-    @abc.abstractmethod
-    def is_runtime(self) -> bool:
-        """
-        Return True if the treatment is a runtime treatment and False otherwise
-
-        Runtime treatments are treatments that are executed when the system under test is
-        built and running, while compile time treatments are executed before the system under test is built.
-        Compile time treatments change properties about the system that require a restart of the system or a rebuilding
-        of the systems containers. We decided on introducing this distinction as it avoids having to restart
-        containers during the runtime of the experiment, which sometimes made implementation awkward and lead to
-        unexpected artefacts in the experiment data.
-
-
-        :return: bool
-        """
-        return True
 
     def _validate_orchestrator(self) -> bool:
         """
@@ -160,26 +149,3 @@ class Treatment(abc.ABC, Generic[P]):
         oxn.treatments.kubernetes.KubernetesTreatment.
         """
         return True
-
-
-class RuntimeTreatment(Treatment[P], abc.ABC):
-    """
-    Base class for runtime treatments
-
-    The runner injects them one after another while the load generator runs, see Treatment.is_runtime.
-    """
-
-    def is_runtime(self) -> bool:
-        return True
-
-
-class CompileTimeTreatment(Treatment[P], abc.ABC):
-    """
-    Base class for compile-time treatments
-
-    The runner injects them after the SUE is deployed and before the load starts. They change the SUE's
-    configuration, which restarts its pods, and are cleaned after the runtime treatments.
-    """
-
-    def is_runtime(self) -> bool:
-        return False

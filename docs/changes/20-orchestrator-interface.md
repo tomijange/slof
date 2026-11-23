@@ -88,6 +88,10 @@ The sidecar is Kubernetes-only, so everything about it moved to `SteeringControl
 
 `delay`, `kubernetes_loss` and `kubernetes_corrupt` share `NetemTreatment` in `oxn/treatments/runtime/netem.py`. It prepares the workload in `preconditions`, applies the fault and waits for `duration` in `inject`, and removes it in `clean`. A subclass only implements `_apply`. All three now behave as `delay` and the `clean` of `kubernetes_loss` did before: a failure while applying or removing the fault is logged and the run continues. Before, an error in `inject` of `kubernetes_loss` or `kubernetes_corrupt`, or in `clean` of `delay` or `kubernetes_corrupt`, stopped the run.
 
+```{note}
+[Change 31](31-treatment-stages.md#treatments-only-apply-and-revert) moves `netem.py` to `oxn/treatments/fault/`, and `inject` no longer sleeps for the duration.
+```
+
 Smaller differences:
 
 | Treatment | Before | Now |

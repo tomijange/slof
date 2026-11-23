@@ -8,7 +8,7 @@
 |---|---|
 | `oxn/cli/` | `main.py` (entry point), `argparser.py`, `installer.py` (`oxn setup`), `plan.py` (`oxn plan`) |
 | `oxn/core/` | `engine.py`, `runner.py`, `validation.py`, `matrix.py`, `schema.py` (`oxn schema`), `context.py` |
-| `oxn/treatments/` | `runtime/` and `compile_time/`, one module per treatment, `registry.py`, which maps actions to treatment classes, and `kubernetes.py`, the base class of Kubernetes-only treatments |
+| `oxn/treatments/` | One module per treatment, grouped by what it changes: `fault/` (network faults, killed pods), `workload/` (replicas, resources, image, security context), `telemetry/` (sampling, export and scrape intervals) and `empty.py`. `registry.py` maps actions to treatment classes, and `kubernetes.py` is the base class of Kubernetes-only treatments |
 | `oxn/orchestration/` | `kubernetes_orchestrator.py`, `kubernetes_objects.py`, `deployment.py`, `cluster_proxy.py` |
 | `oxn/loadgen/` | `locust_kubernetes.py`, `file_load_generator.py` |
 | `oxn/observability/` | `prometheus.py`, `jaeger.py`, `observer.py`, `responses.py`, `dashboard.py` for `--dashboard` |
@@ -30,9 +30,9 @@
 
 1. **Set up.** The engine creates a `KubernetesOrchestrator` from `kubernetes_orchestrator.py` and an `ExperimentRunner` from `runner.py` for the spec of the variant. The runner builds the treatments with the registry and knows the experiment key of the variant.
 2. **Deploy.** If the spec has a `deployment` section, `deployment.py` installs the stack.
-3. **Compile-time treatments.** The runner applies the treatments from `treatments/compile_time/`, which change the SUE's configuration before the load starts. They patch the deployed SUE and restart its pods. The orchestrator then checks that the SUE is ready.
+3. **Setup treatments.** The runner injects the treatments with `stage: setup` in the order of the spec. They change the deployed SUE before the load starts, for example its sampling rate or its replicas, and often restart its pods. The orchestrator then checks that the SUE is ready, and the engine checks the preconditions of every treatment.
 4. **Load.** The engine creates a `LocustKubernetesLoadgenerator` from `locust_kubernetes.py`, which starts Locust in the cluster. With `--dashboard`, `RunDashboard` from `observability/dashboard.py` then publishes the live dashboard of the run.
-5. **Runtime treatments.** The runner applies each treatment from `treatments/runtime/` and then cleans it up. With `--dashboard`, it updates the dashboard after each treatment starts and ends.
+5. **Load treatments.** The runner waits for the longest left window, then runs the treatments with `stage: load` in the order of the spec. Each one waits for its `wait`, is injected, and is cleaned after its `duration`. The next one starts when the previous one is done. A treatment without a `duration` stays in place and the next one starts right away. When the last one is done, the runner cleans every treatment still in place, setup treatments included, the last one injected first. With `--dashboard`, it updates the dashboard after each load treatment starts and ends.
 6. **Observe.** `observer.py` collects the response variables from `responses.py`, which query `prometheus.py` and `jaeger.py`. With `--dashboard`, the dashboard is then pinned to the observed window.
 7. **Store and report.** `store.py` writes each response to `store.h5`, under the experiment key of the variant and with its factors as metadata, and `report.py` gathers the data for the report.
 8. **Tear down.** `deployment.py` removes the stack, unless `--keep-sue` is set.

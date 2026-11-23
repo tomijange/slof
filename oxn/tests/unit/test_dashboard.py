@@ -58,7 +58,7 @@ experiment:
   treatments:
     - empty_treatment:
         action: empty
-        params: {duration: 1m}
+        duration: 1m
   sue:
     required: []
   loadgen:
@@ -295,25 +295,6 @@ class RunDashboardTest(unittest.TestCase):
         self.assertEqual(self.dashboard_json()["time"]["to"], "2027-01-15T08:01:00.000Z")
 
 
-class RunnerHookTest(unittest.TestCase):
-    def test_on_change_is_called_when_each_runtime_treatment_starts_and_ends(self):
-        with (
-            mock.patch("oxn.core.runner.Observer") as observer,
-            mock.patch.object(ExperimentRunner, "_build_treatments"),
-        ):
-            observer.return_value.time_to_wait_left.return_value = 0
-            runner = ExperimentRunner(orchestrator=mock.MagicMock(), config=mock.MagicMock())
-        seen = []
-        treatment = mock.MagicMock(start=None, end=None)
-        treatment.is_runtime.return_value = True
-        treatment.inject.side_effect = lambda: seen.append("inject")
-        runner.treatments = {"t": treatment}
-        runner.execute_runtime_treatments(on_change=lambda: seen.append((treatment.start is not None, treatment.end)))
-        self.assertEqual(seen[0], (True, None))
-        self.assertEqual(seen[1], "inject")
-        self.assertIsNotNone(seen[2][1])
-
-
 class EngineDashboardTest(unittest.TestCase):
     def _run(self, dashboard_flag, observe_error=None):
         runner = mock.MagicMock()
@@ -338,7 +319,7 @@ class EngineDashboardTest(unittest.TestCase):
     def test_without_the_flag_there_is_no_dashboard(self):
         _, runner, board_class = self._run(dashboard_flag=False)
         board_class.assert_not_called()
-        self.assertIsNone(runner.execute_runtime_treatments.call_args.kwargs["on_change"])
+        self.assertIsNone(runner.run_load_treatments.call_args.kwargs["on_change"])
 
     def test_a_run_starts_updates_and_pins_its_dashboard(self):
         engine, runner, board_class = self._run(dashboard_flag=True)
@@ -346,7 +327,7 @@ class EngineDashboardTest(unittest.TestCase):
         self.assertIs(board_class.call_args.kwargs["runner"], runner)
         self.assertIs(board_class.call_args.kwargs["orchestrator"], engine.orchestrator)
         board.start.assert_called_once()
-        self.assertEqual(runner.execute_runtime_treatments.call_args.kwargs["on_change"], board.update)
+        self.assertEqual(runner.run_load_treatments.call_args.kwargs["on_change"], board.update)
         board.finish.assert_called_once_with()
         self.assertIsNone(engine.run_dashboard)
 

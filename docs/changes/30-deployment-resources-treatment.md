@@ -2,6 +2,10 @@
 
 **Compared to GOXN:** the compile-time treatment `deployment_resources` changes the CPU and memory requests and limits of one container of a deployment, waits until every pod runs with them, and changes them back on clean. An experiment can compare resource allocations of a service, for example how latency and energy change with a lower CPU limit.
 
+```{note}
+Since [change 31](31-treatment-stages.md), `deployment_resources` is in `oxn/treatments/workload/` and runs before the load only with `stage: setup`. In the load stage, it changes the deployment while the load runs.
+```
+
 ## Summary
 
 In GOXN, every service runs with the requests and limits its chart sets. To compare allocations, the chart values have to be changed by hand for each run. This change adds a treatment for it and the orchestrator methods it needs.

@@ -13,7 +13,6 @@ oxn experiments/test.yml --report reports/
 |---|---|
 | `--report DIR` | Directory for `report_<timestamp>.yaml`. It must exist. The engine needs this option even though `--help` lists it as optional. |
 | `--times N` | Run every variant of the experiment N times, default 1. See [Running a matrix](#running-a-matrix) |
-| `--randomize` | Run treatments in random order instead of spec order |
 | `--only AXIS=LEVEL` | Only run the variants of the [matrix](#matrix) with this level. Repeatable |
 | `--randomize-variants` | Run the variants in a new random order in every round |
 | `--fail-fast` | Stop at the first failed run instead of tearing it down and starting the next one |
@@ -103,9 +102,7 @@ experiment:
   treatments:
     - empty_treatment:
         action: empty
-        params: {
-          duration: 60m,
-        }
+        duration: 60m
   sue:
     required: [{namespace: system-under-evaluation, name: prometheus}]
   loadgen:
@@ -125,7 +122,7 @@ experiment:
 - Paths of values files, manifests and locust files are relative to the folder of the spec file, `../` from `experiments/` to the repository root. A folder can therefore hold a spec together with copies of the files it uses.
 - **`services`** names the Jaeger and Prometheus services. `target` picks the Prometheus a response reads from: `oxn` for the external stack, `sue` for the one inside the SUE.
 - **`responses`** are the values to record. `left_window` and `right_window` set how far the observation extends before and after a treatment.
-- **`treatments`** run in the listed order unless you pass `--randomize`. Each one has a name, an `action` and `params`, see [Treatments](#treatments).
+- **`treatments`** run in the listed order. Each one has a name, an `action`, `params` and when it runs, see [Treatments](#treatments).
 - **`loadgen`** configures [Locust](tools/locust.md). With `target` set, `oxn` runs Locust inside the cluster, in `locustio/locust:2.37.9` or the image in `image`, see [Own image](tools/locust.md#own-image).
 
 ## Matrix
@@ -216,45 +213,88 @@ Add the same line to a new spec, with the path relative to the spec. The schema 
 
 ## Treatments
 
-A treatment is either compile-time or runtime. Compile-time treatments change the SUE's configuration after it is deployed and before the load starts, which restarts the affected pods. They stay in place until the runtime treatments end. Runtime treatments run one after another while the load runs.
-
-Each entry of `treatments` names the treatment, picks it with `action` and configures it with `params`:
+Each entry of `treatments` names the treatment, picks it with `action`, configures it with `params`, and says when it runs with `stage`, `wait` and `duration`:
 
 ```yaml
 treatments:
   - delay_treatment:
       action: delay
+      duration: 60m
       params:
         namespace: system-under-evaluation
         label_selector: app.kubernetes.io/name
         label: recommendation
         interface: eth0
-        duration: 60m
         delay_time: 45ms
         delay_jitter: 45ms
 ```
 
-`oxn` checks the `action` and every parameter when it reads the spec, before it deploys anything. An unknown action, a missing or unknown parameter and a value of the wrong type or format stop the run with an error that names the treatment and the parameter, for example `experiment.treatments.0.params: interface: Field required`. `oxn deploy` and `oxn teardown` only read the `deployment` section and skip this check.
+`oxn` checks the `action`, the timing and every parameter when it reads the spec, before it deploys anything. An unknown action, a missing or unknown parameter and a value of the wrong type or format stop the run with an error that names the treatment and the parameter, for example `experiment.treatments.0.params: interface: Field required`. `oxn deploy` and `oxn teardown` only read the `deployment` section and skip this check.
+
+### When treatments run
+
+Any treatment can run in either stage. A treatment only applies its change and reverts it, the spec says when:
+
+| Field | Values | Default | Meaning |
+|---|---|---|---|
+| `stage` | `setup` or `load` | `load` | `setup`: applied after the deploy and before the load starts, and kept until the load ends. `load`: applied while the load runs |
+| `wait` | Time string, like `90s` or `1m30s` | none | Load stage only. How long to wait before the treatment, after the previous load treatment is done |
+| `duration` | Time string | none | Load stage only. How long the treatment stays in place before it is cleaned and the next one starts. Without it, the next one starts right away and the treatment stays until the load ends |
+
+Setup treatments are applied in the order of the spec. The orchestrator then checks that the SUE is ready, so their restarts are over before the load starts. Use this stage for what the whole run should see, such as a sampling rate or a scrape interval.
+
+Load treatments run in the order of the spec, after the longest `left_window` of the responses. Each one waits for its `wait`, is injected, and, with a `duration`, is cleaned when the duration is over. Then the next one starts. A load treatment without a `duration` stays in place, so later ones run on top of it. This builds sequences, for example scaling a service step by step to emulate an autoscaler, with a fault on top:
+
+```yaml
+treatments:
+  - sampling:
+      action: kube_probl
+      stage: setup
+      params: { sampling_percentage: 10.0, hash_seed: 22 }
+  - baseline:
+      action: empty
+      duration: 10m
+  - scale_to_2:
+      action: scale_deployment
+      params: { namespace: system-under-evaluation, label_selector: app.kubernetes.io/name, label: recommendation, scale_to: 2 }
+  - more_cpu:
+      action: deployment_resources
+      wait: 5m
+      params: { namespace: system-under-evaluation, label_selector: app.kubernetes.io/name, label: recommendation, limits: { cpu: "1" } }
+  - delay:
+      action: delay
+      wait: 5m
+      duration: 10m
+      params: { namespace: system-under-evaluation, label_selector: app.kubernetes.io/name, label: recommendation, interface: eth0, delay_time: 45ms }
+```
+
+When the last load treatment is done, `oxn` cleans every treatment still in place, the last one injected first: here `more_cpu`, then `scale_to_2`, then `sampling`. Two treatments that change the same deployment therefore restore it step by step to its state before the first one. The response windows end `right_window` after this cleanup.
+
+`wait` and `duration` count from when `inject` returns. `scale_deployment`, `deployment_image` and `deployment_resources` return when the rollout is done: every replica runs the new state and is available. They fail after 300 seconds and add a message to the run. `kubernetes_kill` picks the pods it kills when it is injected, from the ones running then, so it sees the replicas of an earlier scale step.
+
+Each treatment gets a column in the response data that marks the time from its injection until it is cleaned, see [Experiment design](experiment-design.md#windows-and-labels).
 
 ### Built-in treatments
 
 The first five are used by the shipped specs.
 
-| Action | Kind | Effect |
+The package says what a treatment changes. The shipped specs run the `telemetry` treatments in the setup stage and `empty` and `delay` in the load stage.
+
+| Action | Package | Effect |
 |---|---|---|
-| `empty` | Runtime | Changes nothing and waits, as a baseline |
-| `kube_probl` | Compile-time | Sets the collector's probabilistic sampling rate and restarts the collector |
-| `kubernetes_otel_metrics_interval` | Compile-time | Sets `OTEL_METRIC_EXPORT_INTERVAL` of a deployment |
-| `kubernetes_prometheus_interval` | Compile-time | Sets the global scrape interval, evaluation interval and scrape timeout of the SUE's Prometheus |
-| `delay` | Runtime | Adds network latency to the pods of a deployment |
-| `empty_kubernetes` | Runtime | Like `empty`, but fails with orchestrators other than Kubernetes |
-| `kubernetes_loss` | Runtime | Drops a share of the packets of the pods of a deployment |
-| `kubernetes_corrupt` | Runtime | Corrupts a share of the packets of the pods of a deployment |
-| `kubernetes_kill` | Runtime | Kills pods of a deployment |
-| `scale_deployment` | Compile-time | Scales a deployment and back to its replicas before |
-| `deployment_image` | Compile-time | Changes the image of a container of a deployment, waits for the rollout, and changes it back |
-| `deployment_resources` | Compile-time | Changes the CPU and memory requests and limits of a container of a deployment, waits for the rollout, and changes them back |
-| `security_context_kubernetes` | Compile-time | Adds Linux capabilities to every container of a deployment |
+| `empty` | `empty.py` | Changes nothing. With a `duration`, it marks that time in the data, as a baseline |
+| `kube_probl` | `telemetry/` | Sets the collector's probabilistic sampling rate and restarts the collector. Clean keeps the rate |
+| `kubernetes_otel_metrics_interval` | `telemetry/` | Sets `OTEL_METRIC_EXPORT_INTERVAL` of a deployment. Clean keeps the interval |
+| `kubernetes_prometheus_interval` | `telemetry/` | Sets the global scrape interval, evaluation interval and scrape timeout of the SUE's Prometheus. Clean keeps them |
+| `delay` | `fault/` | Adds network latency to the pods of a deployment |
+| `empty_kubernetes` | `empty.py` | Like `empty`, but fails with orchestrators other than Kubernetes |
+| `kubernetes_loss` | `fault/` | Drops a share of the packets of the pods of a deployment |
+| `kubernetes_corrupt` | `fault/` | Corrupts a share of the packets of the pods of a deployment |
+| `kubernetes_kill` | `fault/` | Kills running pods of a deployment, picked when it is injected. With fewer running than `amount_to_kill`, it kills none and adds a message to the run |
+| `scale_deployment` | `workload/` | Scales a deployment, waits until the replicas are available, and scales back to its replicas before |
+| `deployment_image` | `workload/` | Changes the image of a container of a deployment, waits for the rollout, and changes it back |
+| `deployment_resources` | `workload/` | Changes the CPU and memory requests and limits of a container of a deployment, waits for the rollout, and changes them back |
+| `security_context_kubernetes` | `workload/` | Adds Linux capabilities to every container of a deployment. Clean keeps them |
 
 All of them except `empty_kubernetes` and `security_context_kubernetes` only use the [orchestrator interface](architecture.md#orchestrators), so they would also run with another orchestrator. The `kubernetes` in the other action names is historical.
 
@@ -264,10 +304,9 @@ Parameters without a default are required.
 
 | Parameter | Used by | Format | Default |
 |---|---|---|---|
-| `duration` | `empty`, `empty_kubernetes`, `delay`, `kubernetes_loss`, `kubernetes_corrupt` | Time string: numbers with the units `us`, `ms`, `s`, `m`, `h` or `d`, like `90s` or `1m30s` | |
 | `namespace`, `label_selector`, `label` | All treatments that target a deployment | The deployment whose `label_selector` label has the value `label`, like `app.kubernetes.io/name` and `recommendation` | |
 | `interface` | `delay`, `kubernetes_loss`, `kubernetes_corrupt` | Network interface inside the pods, usually `eth0` | |
-| `delay_time` | `delay` | Time string | |
+| `delay_time` | `delay` | Time string: numbers with the units `us`, `ms`, `s`, `m`, `h` or `d`, like `90s` or `45ms` | |
 | `delay_jitter` | `delay` | Time string | `0ms` |
 | `delay_correlation` | `delay` | Percentage, like `25%` | `0%` |
 | `loss_percentage` | `kubernetes_loss` | Number from 0 to 100 | |
@@ -303,29 +342,31 @@ experiment:
           limits: { cpu: "${{ size.cpu }}", memory: "${{ size.memory }}" }
 ```
 
-Each treatment module in `oxn/treatments/runtime/` and `oxn/treatments/compile_time/` defines its parameters as a pydantic model next to the treatment class. The shared parts, such as the time string and the deployment selector, are in `oxn/models/treatment_params.py`.
+`duration` is not a parameter, it belongs to the entry, see [When treatments run](#when-treatments-run). A `duration` in `params` stops the run with `duration moved from params to the treatment, next to action`.
+
+Each treatment module in `oxn/treatments/fault/`, `workload/` and `telemetry/` defines its parameters as a pydantic model next to the treatment class. The shared parts, such as the time string and the deployment selector, are in `oxn/models/treatment_params.py`.
 
 ### Own treatments
 
-`--extend FILE` loads the treatment classes from a Python file. A treatment subclasses `RuntimeTreatment` or `CompileTimeTreatment` from `oxn/models/treatment.py`, sets `action` to the key it is selected with and `Params` to its params model. `oxn` checks its params like those of the built-in treatments, and an own treatment with the action of a built-in one replaces it.
+`--extend FILE` loads the treatment classes from a Python file. A treatment subclasses `Treatment` from `oxn/models/treatment.py`, sets `action` to the key it is selected with and `Params` to its params model. `oxn` checks its params like those of the built-in treatments, and an own treatment with the action of a built-in one replaces it.
+
+`inject` applies the change and returns, `clean` reverts it. Neither waits for the treatment's time, the runner does that with the `wait` and `duration` of the spec, so the treatment works in both stages.
 
 ```python
-import time
-
-from oxn.models.treatment import RuntimeTreatment
-from oxn.models.treatment_params import DurationParams
+from oxn.models.treatment import Treatment
+from oxn.models.treatment_params import PodSelectorParams
 
 
-class PauseParams(DurationParams):
+class RestartParams(PodSelectorParams):
     reason: str = "baseline"
 
 
-class PauseTreatment(RuntimeTreatment[PauseParams]):
-    action = "pause"
-    Params = PauseParams
+class RestartTreatment(Treatment[RestartParams]):
+    action = "restart"
+    Params = RestartParams
 
     def inject(self) -> None:
-        time.sleep(self.params.duration_seconds)
+        self.orchestrator.restart(self.params.workload)
 
     def clean(self) -> None:
         pass
@@ -336,10 +377,9 @@ class PauseTreatment(RuntimeTreatment[PauseParams]):
 
 A treatment changes the SUE through `self.orchestrator`, using the methods of the `Orchestrator` interface in `oxn/models/orchestrator.py`, such as `scale`, `restart` or `set_network_delay`. They take a `WorkloadSelector`, which a params model that extends `PodSelectorParams` builds as `self.params.workload`. A treatment that only uses these methods works with any orchestrator.
 
-A treatment that needs Kubernetes objects subclasses `KubernetesTreatment` from `oxn/treatments/kubernetes.py` as well, before `RuntimeTreatment` or `CompileTimeTreatment`. `oxn` then rejects it with other orchestrators, and `self.kubernetes` is the `KubernetesOrchestrator`:
+A treatment that needs Kubernetes objects subclasses `KubernetesTreatment` from `oxn/treatments/kubernetes.py` instead. `oxn` then rejects it with other orchestrators, and `self.kubernetes` is the `KubernetesOrchestrator`:
 
 ```python
-from oxn.models.treatment import CompileTimeTreatment
 from oxn.models.treatment_params import PodSelectorParams
 from oxn.treatments.kubernetes import KubernetesTreatment
 
@@ -348,7 +388,7 @@ class RevisionParams(PodSelectorParams):
     limit: int
 
 
-class RevisionHistoryTreatment(KubernetesTreatment[RevisionParams], CompileTimeTreatment[RevisionParams]):
+class RevisionHistoryTreatment(KubernetesTreatment[RevisionParams]):
     action = "revision_history"
     Params = RevisionParams
 

@@ -6,24 +6,24 @@ import yaml
 
 from oxn.common.errors import OxnException
 from oxn.core.validation import validate_syntax
-from oxn.models.treatment import RuntimeTreatment
-from oxn.models.treatment_params import DurationParams, TreatmentParams, UncheckedParams
+from oxn.models.treatment import Treatment
+from oxn.models.treatment_params import TreatmentParams, UncheckedParams
 from oxn.tests.unit.spec_mocks import experiment_spec_mock
-from oxn.treatments.compile_time.metrics_export_interval import MetricsExportIntervalParams
-from oxn.treatments.compile_time.security_context import SecurityContextParams
+from oxn.treatments.empty import EmptyTreatment
+from oxn.treatments.fault.network_delay import DelayParams, NetworkDelayTreatment
 from oxn.treatments.registry import TreatmentRegistry
-from oxn.treatments.runtime import EmptyTreatment
-from oxn.treatments.runtime.network_delay import DelayParams
+from oxn.treatments.telemetry.metrics_export_interval import MetricsExportIntervalParams
+from oxn.treatments.workload.security_context import SecurityContextParams
 
 SELECTOR = {"namespace": "system-under-evaluation", "label_selector": "app.kubernetes.io/name", "label": "ad"}
-DELAY = {**SELECTOR, "interface": "eth0", "duration": "1m", "delay_time": "45ms"}
+DELAY = {**SELECTOR, "interface": "eth0", "delay_time": "45ms"}
 
 
-class SlowStartParams(DurationParams):
+class SlowStartParams(TreatmentParams):
     ramp: int
 
 
-class SlowStartTreatment(RuntimeTreatment[SlowStartParams]):
+class SlowStartTreatment(Treatment[SlowStartParams]):
     """An extension treatment as a file passed with --extend would define it"""
 
     action = "slow_start"
@@ -45,13 +45,15 @@ class SlowStartTreatment(RuntimeTreatment[SlowStartParams]):
 class SpecTreatmentValidationTest(unittest.TestCase):
     """Treatment params are checked while the spec is parsed, before anything is deployed"""
 
-    def _spec(self, action, params):
+    def _spec(self, action, params, **entry):
         spec = yaml.safe_load(experiment_spec_mock)
-        spec["experiment"]["treatments"] = [{"some_treatment": {"action": action, "params": copy.deepcopy(params)}}]
+        description = {"action": action, **entry, "params": copy.deepcopy(params)}
+        spec["experiment"]["treatments"] = [{"some_treatment": description}]
         return spec
 
-    def _treatment(self, action, params, **kwargs):
-        return validate_syntax(self._spec(action, params), **kwargs).experiment.treatments[0]
+    def _treatment(self, action, params, check_treatments=True, treatments=None, **entry):
+        spec = self._spec(action, params, **entry)
+        return validate_syntax(spec, check_treatments=check_treatments, treatments=treatments).experiment.treatments[0]
 
     def _error(self, action, params, **kwargs) -> str:
         with self.assertRaises(OxnException) as raised:
@@ -62,7 +64,27 @@ class SpecTreatmentValidationTest(unittest.TestCase):
         params = self._treatment("delay", DELAY).params
         assert isinstance(params, DelayParams)
         self.assertEqual((params.delay_jitter, params.delay_correlation), ("0ms", "0%"))
-        self.assertEqual(params.duration_seconds, 60)
+
+    def test_stage_wait_and_duration_belong_to_the_entry(self):
+        treatment = self._treatment("delay", DELAY, wait="30s", duration="1m")
+        self.assertEqual((treatment.stage, treatment.wait_seconds, treatment.duration_seconds), ("load", 30, 60))
+        treatment = self._treatment("scale_deployment", {**SELECTOR, "scale_to": 2}, stage="setup")
+        self.assertEqual((treatment.stage, treatment.wait_seconds, treatment.duration_seconds), ("setup", 0, None))
+
+    def test_it_checks_stage_wait_and_duration(self):
+        for entry, expected in (
+            ({"stage": "runtime"}, "treatments.0.stage"),
+            ({"wait": "1 minute"}, "treatments.0.wait"),
+            ({"duration": "1m30x"}, "treatments.0.duration"),
+            ({"stage": "setup", "duration": "1m"}, "only apply to the load stage"),
+            ({"stage": "setup", "wait": "1m"}, "only apply to the load stage"),
+        ):
+            with self.subTest(entry=entry):
+                self.assertIn(expected, self._error("delay", DELAY, **entry))
+
+    def test_a_duration_in_the_params_says_where_it_moved(self):
+        self.assertIn("duration moved from params to the treatment", self._error("delay", {**DELAY, "duration": "1m"}))
+        self.assertIn("duration moved from params to the treatment", self._error("empty", {"duration": "1m"}))
 
     def test_it_rejects_unknown_actions(self):
         error = self._error("dleay", DELAY)
@@ -70,7 +92,7 @@ class SpecTreatmentValidationTest(unittest.TestCase):
         self.assertIn("delay", error)
 
     def test_it_names_missing_params(self):
-        error = self._error("delay", {"duration": "1m"})
+        error = self._error("delay", {})
         self.assertIn("experiment.treatments.0.params", error)
         for missing in ("namespace", "label_selector", "label", "interface", "delay_time"):
             self.assertIn(f"{missing}: Field required", error)
@@ -81,7 +103,6 @@ class SpecTreatmentValidationTest(unittest.TestCase):
     def test_it_checks_values(self):
         for action, params, field in (
             ("delay", {**DELAY, "delay_time": "45"}, "delay_time"),
-            ("delay", {**DELAY, "duration": "1m30x"}, "duration"),
             ("delay", {**DELAY, "delay_correlation": "120%"}, "delay_correlation"),
             ("kubernetes_loss", {**DELAY, "loss_percentage": 101}, "loss_percentage"),
             ("kubernetes_kill", {**SELECTOR, "amount_to_kill": 0}, "amount_to_kill"),
@@ -104,8 +125,8 @@ class SpecTreatmentValidationTest(unittest.TestCase):
     def test_it_accepts_the_params_of_every_shipped_treatment(self):
         loss = {k: v for k, v in DELAY.items() if k != "delay_time"}
         for action, params in (
-            ("empty", {"duration": "30s"}),
-            ("empty_kubernetes", {"duration": "1m30s"}),
+            ("empty", {}),
+            ("empty_kubernetes", {}),
             ("kubernetes_loss", {**loss, "loss_percentage": 15}),
             ("kubernetes_corrupt", {**loss, "corrupt_percentage": "10%"}),
             ("kubernetes_kill", {**SELECTOR, "amount_to_kill": 1}),
@@ -146,10 +167,10 @@ class SpecTreatmentValidationTest(unittest.TestCase):
 
     def test_extension_treatments_are_checked_with_their_own_model(self):
         registry = TreatmentRegistry([SlowStartTreatment])
-        params = self._treatment("slow_start", {"duration": "1m", "ramp": 3}, treatments=registry).params
-        self.assertEqual(params, SlowStartParams(duration="1m", ramp=3))
-        self.assertIn("ramp", self._error("slow_start", {"duration": "1m"}, treatments=registry))
-        self.assertIn("Unknown action slow_start", self._error("slow_start", {"duration": "1m"}))
+        params = self._treatment("slow_start", {"ramp": 3}, treatments=registry).params
+        self.assertEqual(params, SlowStartParams(ramp=3))
+        self.assertIn("ramp", self._error("slow_start", {}, treatments=registry))
+        self.assertIn("Unknown action slow_start", self._error("slow_start", {"ramp": 3}))
 
     def test_without_checks_params_are_kept_as_they_are(self):
         params = self._treatment("slow_start", {"anything": [1, 2]}, check_treatments=False).params
@@ -177,10 +198,10 @@ class TreatmentRegistryTest(unittest.TestCase):
                 TreatmentRegistry([treatment_class])
 
     def test_treatments_built_from_mappings_validate_them(self):
-        treatment = EmptyTreatment(params={"duration": "2m"}, name="wait", orchestrator=mock.MagicMock())
-        self.assertEqual(treatment.params.duration_seconds, 120)
+        treatment = NetworkDelayTreatment(params=DELAY, name="delay", orchestrator=mock.MagicMock())
+        self.assertEqual(treatment.params.delay_time, "45ms")
         with self.assertRaises(OxnException):
-            EmptyTreatment(params={"duration": "2 minutes"}, name="wait", orchestrator=mock.MagicMock())
+            NetworkDelayTreatment(params={**DELAY, "delay_time": "45"}, name="delay", orchestrator=mock.MagicMock())
 
     def test_security_context_capabilities_are_passed_as_a_mapping(self):
         params = SecurityContextParams.model_validate({**SELECTOR, "capabilities": {"add": ["NET_ADMIN"]}})

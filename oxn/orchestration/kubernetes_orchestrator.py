@@ -309,6 +309,8 @@ class KubernetesOrchestrator(Orchestrator):
                 message=f"Failed to scale the deployment with {workload} to {replicas}",
                 explanation="The API server returned an empty response",
             )
+        # a new replica count bumps the generation, so the rollout check also covers scaling up and down
+        self._wait_until_rollout_done(deployment, f"scaling to {replicas} replicas")
 
     def restart(self, workload: WorkloadSelector) -> None:
         self.restart_pods_of_deployment(self.get_workload_deployment(workload))

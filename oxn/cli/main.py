@@ -115,7 +115,6 @@ def run_experiment(args):
         engine.run(
             runs=args.times,
             orchestration_timeout=args.timeout,
-            randomize=args.randomize,
             randomize_variants=args.randomize_variants,
         )
     except OxnException as oxn_exception:

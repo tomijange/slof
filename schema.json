@@ -105,25 +105,6 @@
       "additionalProperties": false,
       "description": "Params of delay, passed on to tc netem delay",
       "properties": {
-        "duration": {
-          "anyOf": [
-            {
-              "description": "How long the treatment stays in place",
-              "examples": [
-                "90s",
-                "1m30s"
-              ],
-              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
-              "title": "Duration",
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Duration",
-          "description": "How long the treatment stays in place"
-        },
         "namespace": {
           "anyOf": [
             {
@@ -232,7 +213,6 @@
         }
       },
       "required": [
-        "duration",
         "namespace",
         "label_selector",
         "label",
@@ -616,31 +596,8 @@
     },
     "EmptyParams": {
       "additionalProperties": false,
-      "description": "Params of empty and empty_kubernetes: only how long to wait",
-      "properties": {
-        "duration": {
-          "anyOf": [
-            {
-              "description": "How long the treatment stays in place",
-              "examples": [
-                "90s",
-                "1m30s"
-              ],
-              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
-              "title": "Duration",
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Duration",
-          "description": "How long the treatment stays in place"
-        }
-      },
-      "required": [
-        "duration"
-      ],
+      "description": "Params of empty and empty_kubernetes: none, the duration of the spec entry says how long to observe",
+      "properties": {},
       "title": "EmptyParams",
       "type": "object"
     },
@@ -1763,25 +1720,6 @@
       "additionalProperties": false,
       "description": "Params of kubernetes_corrupt, passed on to tc netem corrupt",
       "properties": {
-        "duration": {
-          "anyOf": [
-            {
-              "description": "How long the treatment stays in place",
-              "examples": [
-                "90s",
-                "1m30s"
-              ],
-              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
-              "title": "Duration",
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Duration",
-          "description": "How long the treatment stays in place"
-        },
         "namespace": {
           "anyOf": [
             {
@@ -1871,7 +1809,6 @@
         }
       },
       "required": [
-        "duration",
         "namespace",
         "label_selector",
         "label",
@@ -1885,25 +1822,6 @@
       "additionalProperties": false,
       "description": "Params of kubernetes_loss, passed on to tc netem loss",
       "properties": {
-        "duration": {
-          "anyOf": [
-            {
-              "description": "How long the treatment stays in place",
-              "examples": [
-                "90s",
-                "1m30s"
-              ],
-              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
-              "title": "Duration",
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Duration",
-          "description": "How long the treatment stays in place"
-        },
         "namespace": {
           "anyOf": [
             {
@@ -1974,7 +1892,6 @@
         }
       },
       "required": [
-        "duration",
         "namespace",
         "label_selector",
         "label",
@@ -2483,7 +2400,7 @@
     },
     "TreatmentDescription": {
       "additionalProperties": false,
-      "description": "A treatment\n\nThe action selects the treatment class, whose params model validates the params while the spec is parsed:\n\n    treatments:\n      - delay_treatment:\n          action: delay\n          params: {namespace: system-under-evaluation, label_selector: app.kubernetes.io/name,\n                   label: recommendation, interface: eth0, duration: 10m, delay_time: 45ms}",
+      "description": "A treatment\n\nThe action selects the treatment class, whose params model validates the params while the spec is parsed. stage,\nwait and duration say when the runner applies and cleans it:\n\n    treatments:\n      - delay_treatment:\n          action: delay\n          wait: 2m\n          duration: 10m\n          params: {namespace: system-under-evaluation, label_selector: app.kubernetes.io/name,\n                   label: recommendation, interface: eth0, delay_time: 45ms}",
       "properties": {
         "action": {
           "anyOf": [
@@ -2510,6 +2427,79 @@
             }
           ],
           "description": "The treatment to run, see the params for each action"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "default": "load",
+              "description": "setup: applied in the order of the spec after the deploy and before the load, and kept until the load ends.\nload: applied in the order of the spec while the load runs, each one after the previous one is done",
+              "enum": [
+                "setup",
+                "load"
+              ],
+              "title": "Stage",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Stage",
+          "description": "setup: applied in the order of the spec after the deploy and before the load, and kept until the load ends.\nload: applied in the order of the spec while the load runs, each one after the previous one is done"
+        },
+        "wait": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "examples": [
+                    "90s",
+                    "1m30s"
+                  ],
+                  "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Load stage only. How long to wait before the treatment, after the previous load treatment is done",
+              "title": "Wait"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Wait",
+          "description": "Load stage only. How long to wait before the treatment, after the previous load treatment is done"
+        },
+        "duration": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "examples": [
+                    "90s",
+                    "1m30s"
+                  ],
+                  "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Load stage only. How long the treatment stays in place before it is cleaned and the next one starts. Without\nit, the next one starts right away and the treatment stays until the load ends",
+              "title": "Duration"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Duration",
+          "description": "Load stage only. How long the treatment stays in place before it is cleaned and the next one starts. Without\nit, the next one starts right away and the treatment stays until the load ends"
         },
         "params": {
           "anyOf": [

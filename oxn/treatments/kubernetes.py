@@ -16,8 +16,8 @@ class KubernetesTreatment(Treatment[P], abc.ABC):
     """
     Base class of treatments that only work on Kubernetes
 
-    Combine it with RuntimeTreatment or CompileTimeTreatment, with this class first:
-    class MyTreatment(KubernetesTreatment[MyParams], CompileTimeTreatment[MyParams])
+    Subclass it instead of Treatment:
+    class MyTreatment(KubernetesTreatment[MyParams])
     """
 
     def _validate_orchestrator(self) -> bool:

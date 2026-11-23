@@ -5,7 +5,7 @@ import logging
 from pydantic import Field, field_validator
 
 from oxn.common.errors import OxnException
-from oxn.models.treatment import CompileTimeTreatment
+from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import TreatmentParams
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ class HeadSamplingParams(TreatmentParams):
         return value
 
 
-class ProbabilisticHeadSamplingTreatment(CompileTimeTreatment[HeadSamplingParams]):
+class ProbabilisticHeadSamplingTreatment(Treatment[HeadSamplingParams]):
     """
     Treatment to change the global sampling rate for head-based trace sampling in the OpenTelemetry collector
 

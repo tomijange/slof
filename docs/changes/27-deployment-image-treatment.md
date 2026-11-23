@@ -2,6 +2,10 @@
 
 **Compared to GOXN:** the compile-time treatment `deployment_image` changes the image of one container of a deployment, waits until every pod runs it, and changes it back on clean. An experiment can compare two implementations of a service, such as the Python recommendation service of the demo and a rewrite, with everything else the same.
 
+```{note}
+Since [change 31](31-treatment-stages.md), `deployment_image` is in `oxn/treatments/workload/` and runs before the load only with `stage: setup`. In the load stage, it changes the deployment while the load runs.
+```
+
 ## Summary
 
 In GOXN, a treatment can scale, kill or slow down a service, but the service always runs the image its chart names. To compare implementations, the chart values have to be changed by hand for each run. This change adds a treatment for it and the orchestrator methods it needs. The image can come from a registry or from an `image` deployment step, see [change 28](28-image-deployment-step.md).

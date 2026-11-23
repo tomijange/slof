@@ -3,9 +3,9 @@ import unittest
 from unittest import mock
 
 from oxn.core.runner import ExperimentRunner
-from oxn.models.treatment import CompileTimeTreatment, RuntimeTreatment
-from oxn.treatments import compile_time as compile_time_package
-from oxn.treatments import runtime as runtime_package
+from oxn.models.experiment_spec import TreatmentDescription
+from oxn.models.treatment import Treatment
+from oxn.treatments import fault, telemetry, workload
 from oxn.treatments.registry import TreatmentRegistry
 
 
@@ -33,34 +33,108 @@ class ExperimentHashTest(unittest.TestCase):
         self.assertIsNone(runner.short_hash)
 
 
-class TreatmentKindTest(unittest.TestCase):
-    RUNTIME = {"empty", "empty_kubernetes", "delay", "kubernetes_loss", "kubernetes_corrupt", "kubernetes_kill"}
-    COMPILE_TIME = {
-        "security_context_kubernetes",
-        "kubernetes_otel_metrics_interval",
-        "kube_probl",
-        "scale_deployment",
-        "deployment_image",
-        "deployment_resources",
-        "kubernetes_prometheus_interval",
-    }
-
-    def test_every_registered_treatment_is_runtime_or_compile_time(self):
+class TreatmentClassTest(unittest.TestCase):
+    def test_every_registered_treatment_is_a_treatment_with_its_action(self):
         registry = TreatmentRegistry()
-        self.assertEqual(set(registry.actions), self.RUNTIME | self.COMPILE_TIME)
         for action in registry.actions:
             treatment_class = registry.treatment_class(action)
             with self.subTest(action=action):
-                runtime = action in self.RUNTIME
-                base = RuntimeTreatment if runtime else CompileTimeTreatment
-                self.assertTrue(issubclass(treatment_class, base))
+                self.assertTrue(issubclass(treatment_class, Treatment))
                 self.assertEqual(treatment_class.action, action)
-                # is_runtime() only depends on the class, so the instance needs no constructor call
-                treatment = treatment_class.__new__(treatment_class)
-                self.assertIs(treatment.is_runtime(), runtime)
 
-    def test_each_package_only_holds_its_kind(self):
-        for package, base in ((runtime_package, RuntimeTreatment), (compile_time_package, CompileTimeTreatment)):
-            for name in package.__all__:
-                with self.subTest(treatment=name):
-                    self.assertTrue(issubclass(getattr(package, name), base))
+    def test_every_built_in_treatment_is_in_one_package_by_what_it_changes(self):
+        packages = {"fault": fault, "workload": workload, "telemetry": telemetry}
+        found = {}
+        for package_name, package in packages.items():
+            for class_name in package.__all__:
+                action = getattr(getattr(package, class_name), "action", None)
+                # the planned treatments have no action yet
+                if action is not None:
+                    found.setdefault(action, []).append(package_name)
+        self.assertEqual(set(found), set(TreatmentRegistry().actions) - {"empty", "empty_kubernetes"})
+        for action, package_names in found.items():
+            with self.subTest(action=action):
+                self.assertEqual(len(package_names), 1)
+
+
+def scheduled_runner(left_window: float = 0):
+    """A runner without a spec, whose treatments the test sets"""
+    with (
+        mock.patch("oxn.core.runner.Observer") as observer,
+        mock.patch.object(ExperimentRunner, "_build_treatments"),
+    ):
+        observer.return_value.time_to_wait_left.return_value = left_window
+        return ExperimentRunner(orchestrator=mock.MagicMock(), config=mock.MagicMock())
+
+
+class ScheduleTest(unittest.TestCase):
+    """The runner applies treatments in the stage and order of the spec, with their wait and duration"""
+
+    def setUp(self):
+        self.events = []
+        self.runner = scheduled_runner(left_window=5)
+        sleep = mock.patch("oxn.core.runner.time.sleep", side_effect=lambda s: self.events.append(("sleep", s)))
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def add(self, name, **entry):
+        treatment = mock.MagicMock(start=None, end=None)
+        treatment.name = name
+        treatment.inject.side_effect = lambda: self.events.append(("inject", name))
+        treatment.clean.side_effect = lambda: self.events.append(("clean", name))
+        self.runner.treatments[name] = treatment
+        self.runner.descriptions[name] = TreatmentDescription(name=name, action="empty", **entry)
+        return treatment
+
+    def test_setup_treatments_are_injected_in_order_and_stay(self):
+        self.add("sampling", stage="setup")
+        self.add("fault", duration="1m")
+        self.add("scale", stage="setup")
+        self.runner.apply_setup_treatments()
+        self.assertEqual(self.events, [("inject", "sampling"), ("inject", "scale")])
+        self.assertEqual([t.name for t in self.runner.applied], ["sampling", "scale"])
+
+    def test_load_treatments_wait_and_take_their_duration_one_after_another(self):
+        self.add("baseline", duration="2m")
+        self.add("scale_2", wait="1m")
+        self.add("scale_3", wait="30s")
+        self.add("delay", duration="45s")
+        self.runner.run_load_treatments()
+        self.assertEqual(
+            self.events,
+            [
+                ("sleep", 5),
+                ("inject", "baseline"),
+                ("sleep", 120.0),
+                ("clean", "baseline"),
+                ("sleep", 60.0),
+                ("inject", "scale_2"),
+                ("sleep", 30.0),
+                ("inject", "scale_3"),
+                ("inject", "delay"),
+                ("sleep", 45.0),
+                ("clean", "delay"),
+            ],
+        )
+        self.assertEqual([t.name for t in self.runner.applied], ["scale_2", "scale_3"])
+
+    def test_what_is_still_in_place_is_cleaned_last_in_first_out(self):
+        setup = self.add("resources", stage="setup")
+        self.add("scale_2")
+        self.add("scale_3")
+        self.add("delay", duration="1m")
+        self.runner.apply_setup_treatments()
+        self.runner.run_load_treatments()
+        self.events.clear()
+        self.runner.clean_treatments()
+        self.assertEqual(self.events, [("clean", "scale_3"), ("clean", "scale_2"), ("clean", "resources")])
+        self.assertEqual(self.runner.applied, [])
+        self.assertIsNotNone(setup.end)
+
+    def test_on_change_is_called_when_each_load_treatment_starts_and_ends(self):
+        treatment = self.add("fault", duration="1m")
+        seen = []
+        self.runner.run_load_treatments(on_change=lambda: seen.append((treatment.start is not None, treatment.end)))
+        self.assertEqual(seen[0], (True, None))
+        self.assertIsNotNone(seen[1][1])
+        self.assertEqual(len(seen), 2)

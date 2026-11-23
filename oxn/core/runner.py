@@ -8,15 +8,14 @@ Experiment runner"""
 import datetime
 import hashlib
 import logging
-import random
 import time
 import uuid
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from oxn.common import utils
 from oxn.common.utils import utc_timestamp
 from oxn.core.matrix import Variant
-from oxn.models.experiment_spec import ExperimentSpec
+from oxn.models.experiment_spec import ExperimentSpec, TreatmentDescription, TreatmentStage
 from oxn.models.orchestrator import Orchestrator
 from oxn.models.treatment import Treatment
 from oxn.observability.observer import Observer
@@ -31,9 +30,9 @@ class ExperimentRunner:
 
     From the perspective of the runner, it always executes only a single run of an experiment.
     Multiple runs, asynchronous runs should be handled outside the runner.
-    The runner builds the treatments, executes them in the provided order from the spec, observes the responses
-    and then labels the resulting data with treatment information.
-    The runner additionally waits for the specified time intervals depending on experiment configuration.
+    The runner builds the treatments and applies them in the stage and order of the spec: setup treatments before the
+    load, load treatments while it runs, each after its wait and for its duration. It then observes the responses
+    and labels the resulting data with treatment information.
 
     """
 
@@ -43,7 +42,6 @@ class ExperimentRunner:
         config: ExperimentSpec,
         config_filename=None,
         treatment_registry: TreatmentRegistry | None = None,
-        random_treatment_order=False,
         variant: Variant | None = None,
     ):
         self.orchestrator = orchestrator
@@ -55,14 +53,16 @@ class ExperimentRunner:
         """The variant of the spec's matrix this run executes, one without levels for a spec without a matrix"""
         self.id = uuid.uuid4().hex
         """Random and unique ID to identify runs"""
-        self.treatments = {}  # since python 3.6 dict remembers order of insertion
-        """Treatments to execute for this run"""
+        self.treatments: Dict[str, Treatment] = {}
+        """Treatments to execute for this run, by name in the order of the spec"""
+        self.descriptions: Dict[str, TreatmentDescription] = {}
+        """The spec entries of the treatments, with their stage, wait and duration"""
+        self.applied: List[Treatment] = []
+        """Treatments injected and not cleaned yet, in the order they were injected"""
         self.experiment_start: float | None = None
         """Experiment start as UTC unix timestamp in seconds"""
         self.experiment_end: float | None = None
         """Experiment end as UTC unix timestamp in seconds"""
-        self.random_treatment_order = random_treatment_order
-        """If the treatments should be executed in random order"""
         self.treatment_registry = treatment_registry if treatment_registry is not None else TreatmentRegistry()
         """The treatments the spec can use, including user-supplied ones"""
         self.observer = Observer(orchestrator=self.orchestrator, config=self.config)
@@ -114,59 +114,78 @@ class ExperimentRunner:
 
     def _build_treatments(self) -> None:
         """Build a representation of treatments defined in config"""
-        treatment_section = self.config.experiment.treatments
-        if self.random_treatment_order:
-            random.shuffle(treatment_section)
-        for treatment in treatment_section:
+        for treatment in self.config.experiment.treatments:
+            self.descriptions[treatment.name] = treatment
             self.treatments[treatment.name] = self.treatment_registry.build(treatment, orchestrator=self.orchestrator)
             logger.debug("Successfully built treatment %s", self.treatments[treatment.name])
         logger.info("Built %s treatments: %s", len(self.treatments), list(self.treatments))
 
-    def _get_runtime_treatments(self) -> List[Treatment]:
-        return [treatment for treatment in self.treatments.values() if treatment.is_runtime()]
+    def _stage(self, stage: TreatmentStage) -> List[Tuple[Treatment, TreatmentDescription]]:
+        """The treatments of a stage with their descriptions, in the order of the spec"""
+        return [
+            (self.treatments[name], description)
+            for name, description in self.descriptions.items()
+            if description.stage == stage
+        ]
 
-    def _get_compile_time_treatments(self) -> List[Treatment]:
-        return [treatment for treatment in self.treatments.values() if not treatment.is_runtime()]
+    def _inject(self, treatment: Treatment, on_change: Optional[Callable[[], None]]) -> None:
+        logger.info(f"Injecting treatment {treatment.name}")
+        treatment.start = utc_timestamp()
+        self.applied.append(treatment)
+        if on_change is not None:
+            on_change()
+        treatment.inject()
 
-    def execute_compile_time_treatments(self) -> None:
-        """Execute runtime treatments"""
-        logger.info("Starting compile time treatments")
-        for treatment in self._get_compile_time_treatments():
-            logger.info(f"Injecting treatment {treatment.name}")
-            treatment.start = utc_timestamp()
-            treatment.inject()
+    def _clean(self, treatment: Treatment, on_change: Optional[Callable[[], None]]) -> None:
+        logger.info(f"Cleaning treatment {treatment.name}")
+        treatment.clean()
+        treatment.end = utc_timestamp()
+        self.applied.remove(treatment)
+        if on_change is not None:
+            on_change()
 
-    def clean_compile_time_treatments(self) -> None:
-        logger.info("Cleaning compile time treatments")
-        for treatment in self._get_compile_time_treatments():
-            logger.info(f"Cleaning treatment {treatment.name}")
-            treatment.end = utc_timestamp()
-            treatment.clean()
+    def apply_setup_treatments(self) -> None:
+        """Inject the setup treatments in the order of the spec. They stay until clean_treatments"""
+        logger.info("Applying setup treatments")
+        for treatment, _ in self._stage("setup"):
+            self._inject(treatment, on_change=None)
 
-    def execute_runtime_treatments(self, on_change: Optional[Callable[[], None]] = None) -> None:
+    def run_load_treatments(self, on_change: Optional[Callable[[], None]] = None) -> None:
         """
-        Execute one run of the experiment
-        A single experiment run is defined as one execution of all treatments and one observation of all responses
+        Wait for the left window, then run the load treatments in the order of the spec
+
+        Each treatment waits for its wait, is injected, and is cleaned after its duration. The next one starts when the
+        previous one is done. A treatment without a duration stays until clean_treatments, and the next one starts
+        right away.
 
         on_change is called after every treatment starts and ends, for example to update the live dashboard
         """
         ttw_left = self.observer.time_to_wait_left()
         logger.info(f"Sleeping for {ttw_left} seconds")
         time.sleep(ttw_left)
-        logger.info("Starting runtime treatments")
-        for treatment in self._get_runtime_treatments():
-            logger.info(f"Injecting treatment {treatment.name}")
-            treatment.start = utc_timestamp()
-            if on_change is not None:
-                on_change()
-            treatment.inject()
-            logger.info(f"Cleaning treatment {treatment.name}")
-            treatment.clean()
-            treatment.end = utc_timestamp()
-            if on_change is not None:
-                on_change()
-            logger.info(f"Treatment {treatment.name} took {treatment.end - treatment.start:.1f}s")
-        logger.info("Injected treatments")
+        logger.info("Running load treatments")
+        for treatment, description in self._stage("load"):
+            if description.wait_seconds:
+                logger.info(f"Waiting {description.wait} before treatment {treatment.name}")
+                time.sleep(description.wait_seconds)
+            self._inject(treatment, on_change)
+            duration = description.duration_seconds
+            if duration is None:
+                logger.info(f"Treatment {treatment.name} stays until the load ends")
+                continue
+            logger.info(f"Keeping treatment {treatment.name} for {description.duration}")
+            time.sleep(duration)
+            self._clean(treatment, on_change)
+            if treatment.start is not None and treatment.end is not None:
+                logger.info(f"Treatment {treatment.name} took {treatment.end - treatment.start:.1f}s")
+        logger.info("Ran load treatments")
+
+    def clean_treatments(self) -> None:
+        """Clean every treatment that is still in place, the last one injected first"""
+        if self.applied:
+            logger.info("Cleaning the treatments that are still in place")
+        for treatment in reversed(list(self.applied)):
+            self._clean(treatment, on_change=None)
 
     def observe_response_variables(self) -> None:
         self.observer.initialize_variables()
@@ -185,6 +204,9 @@ class ExperimentRunner:
     def _label(self) -> None:
         """Label the observed data with information from the treatments"""
         for treatment in self.treatments.values():
+            if treatment.start is None or treatment.end is None:
+                logger.warning(f"Treatment {treatment.name} did not run to its end, its column is left out")
+                continue
             for response_id, response_variable in self.observer.variables().items():
                 # the observer already warned about variables it could not capture
                 if response_variable.data is None:

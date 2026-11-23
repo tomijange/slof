@@ -1,9 +1,9 @@
 """Network treatments that are planned but not implemented yet"""
 
-from oxn.models.treatment import RuntimeTreatment
+from oxn.models.treatment import Treatment
 
 
-class PacketReorderTreatment(RuntimeTreatment):
+class PacketReorderTreatment(Treatment):
     """
     Reorder packets. This can be used to simulate different cache locality effects.
     This is an example of a non-destructive treatment incompatible with the chaos engineering approach.
@@ -14,7 +14,7 @@ class PacketReorderTreatment(RuntimeTreatment):
     # TODO: implement packet reordering
 
 
-class SlotTreatment(RuntimeTreatment):
+class SlotTreatment(Treatment):
     """Defer the delivery of accumulated packets to within a slot.
     Each slot is configurable with a minimum delay, number of bytes delivered per slot and
     number of delivered packets per slot.

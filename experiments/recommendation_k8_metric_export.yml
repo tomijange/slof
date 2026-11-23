@@ -372,10 +372,10 @@ experiment:
   treatments:
     - empty_treatment:
         action: empty
-        params:
-          duration: 60m
+        duration: 60m
     - ensure_otel_metric_interval_fraud_detection:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -383,6 +383,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_valkey_cart:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -390,6 +391,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_ad:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -397,6 +399,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_cart:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -404,6 +407,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_product_catalog:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -411,6 +415,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_kafka:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -418,6 +423,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_image_provider:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -425,6 +431,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_shipping:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -432,6 +439,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_quote:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -439,6 +447,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_flagd:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -446,6 +455,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_currency:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -453,6 +463,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_payment:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -460,6 +471,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_frontend:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -467,6 +479,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_checkout:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -474,6 +487,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_email:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -481,6 +495,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_accounting:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -488,6 +503,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_frontend_proxy:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -495,6 +511,7 @@ experiment:
           interval: ${{ export_interval }}
     - ensure_otel_metric_interval_recommendation:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -502,6 +519,7 @@ experiment:
           interval: ${{ export_interval }}
     - prometheus_scrape_interval:
         action: kubernetes_prometheus_interval
+        stage: setup
         params:
           interval: 60s
           evaluation_interval: 30s

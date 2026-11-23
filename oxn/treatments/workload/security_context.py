@@ -5,7 +5,6 @@ from typing import List
 
 from pydantic import Field
 
-from oxn.models.treatment import CompileTimeTreatment
 from oxn.models.treatment_params import PodSelectorParams, TreatmentParams
 from oxn.treatments.kubernetes import KubernetesTreatment
 
@@ -26,9 +25,7 @@ class SecurityContextParams(PodSelectorParams):
     """Applied to every container of the deployment"""
 
 
-class KubernetesApplySecurityContextTreatment(
-    KubernetesTreatment[SecurityContextParams], CompileTimeTreatment[SecurityContextParams]
-):
+class KubernetesApplySecurityContextTreatment(KubernetesTreatment[SecurityContextParams]):
     """
     Treatment to escalate the privileges of a service account in a Kubernetes cluster
 

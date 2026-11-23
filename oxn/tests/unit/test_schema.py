@@ -11,8 +11,8 @@ import yaml
 from oxn.core.schema import schema_text, spec_schema
 from oxn.core.validation import load_variants
 from oxn.models.treatment_params import TreatmentParams
+from oxn.treatments.empty import EmptyTreatment
 from oxn.treatments.registry import TreatmentRegistry
-from oxn.treatments.runtime import EmptyTreatment
 
 HAS_JSONSCHEMA = importlib.util.find_spec("jsonschema") is not None
 """jsonschema is only in requirements-dev.txt"""
@@ -102,7 +102,7 @@ class SchemaValidationTest(unittest.TestCase):
             (lambda e, _: treatment(e).update(action="dealy"), f"experiment/{delay}/action"),
             (lambda e, _: treatment(e)["params"].update(delay_times="1ms"), f"experiment/{delay}/params"),
             (lambda e, _: treatment(e)["params"].pop("interface"), f"experiment/{delay}/params"),
-            (lambda e, _: treatment(e)["params"].update(duration="5 minutes"), f"experiment/{delay}/params/duration"),
+            (lambda e, _: treatment(e).update(duration="5 minutes"), f"experiment/{delay}/duration"),
             (lambda e, _: e["loadgen"].update(max_users="many"), "experiment/loadgen/max_users"),
             (lambda e, _: e["responses"][0]["frontend_traces"].pop("type"), "experiment/responses/0/frontend_traces"),
             (lambda e, _: e["responses"][0].update(other={"type": "trace"}), "experiment/responses/0/other/type"),
@@ -120,7 +120,7 @@ class SchemaValidationTest(unittest.TestCase):
     def test_placeholders_are_accepted_for_any_value(self):
         def change(experiment, spec):
             spec["matrix"] = {"duration": ["1m", "2m"], "steps": {"none": []}}
-            experiment["treatments"][0]["delay_treatment"]["params"]["duration"] = "${{ duration }}"
+            experiment["treatments"][0]["delay_treatment"]["duration"] = "${{ duration }}"
             experiment["loadgen"]["max_users"] = "${{ users }}"
             experiment["deployment"]["steps"].insert(0, "${{ steps }}")
 

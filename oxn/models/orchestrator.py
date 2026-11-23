@@ -62,7 +62,7 @@ class Orchestrator(ABC):
 
     @abstractmethod
     def get_instances(self, workload: WorkloadSelector) -> List[WorkloadInstance]:
-        """Return the running copies of a workload, at least one"""
+        """Return the copies of a workload, at least one, running or not"""
 
     @abstractmethod
     def kill_instance(self, instance: WorkloadInstance) -> None:
@@ -74,7 +74,7 @@ class Orchestrator(ABC):
 
     @abstractmethod
     def scale(self, workload: WorkloadSelector, replicas: int) -> None:
-        """Set how many copies of a workload should run"""
+        """Set how many copies of a workload should run and wait until that many are available"""
 
     @abstractmethod
     def restart(self, workload: WorkloadSelector) -> None:

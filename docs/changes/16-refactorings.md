@@ -89,6 +89,10 @@ The treatment classes moved from `oxn/core/treatments.py` to the new `oxn/treatm
 
 **What this breaks.** Imports from `oxn.core.treatments` fail. Import from `oxn.treatments.runtime` or `oxn.treatments.compile_time` instead.
 
+```{note}
+[Change 31](31-treatment-stages.md) removes `RuntimeTreatment`, `CompileTimeTreatment` and `is_runtime()`. The spec sets the stage of each treatment, and the modules move to `fault/`, `workload/` and `telemetry/`.
+```
+
 ## Experiment key
 
 **Now documented in:** [Experiments: results](../experiments.md#results)

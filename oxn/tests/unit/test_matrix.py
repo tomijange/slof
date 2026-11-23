@@ -18,7 +18,6 @@ from oxn.core.runner import ExperimentRunner
 from oxn.core.validation import ExperimentVariant, load_experiment_specification, load_variants
 from oxn.reporting.report import Reporter
 from oxn.tests.unit.spec_mocks import kubernetes_experiment
-from oxn.treatments.runtime.empty import EmptyParams
 
 MATRIX = """
 matrix:
@@ -214,7 +213,7 @@ class LoadVariantsTest(unittest.TestCase):
                 ("duration=long,users=200", 200),
             ],
         )
-        self.assertEqual(variants[2].spec.experiment.treatments[0].params, EmptyParams(duration="2m"))
+        self.assertEqual(variants[2].spec.experiment.treatments[0].duration, "2m")
         self.assertEqual(variants[2].raw["experiment"]["loadgen"]["max_users"], 100)
 
     def test_only_selects_variants(self):

@@ -403,10 +403,10 @@ experiment:
   treatments:
     - empty_treatment:
         action: empty
-        params:
-          duration: 60m
+        duration: 60m
     - ensure_otel_metric_interval:
         action: kubernetes_otel_metrics_interval
+        stage: setup
         params:
           namespace: system-under-evaluation
           label_selector: app.kubernetes.io/component
@@ -414,6 +414,7 @@ experiment:
           interval: 60s
     - prometheus_scrape_interval:
         action: kubernetes_prometheus_interval
+        stage: setup
         params:
           interval: ${{ scrape.interval }}
           evaluation_interval: 30s

@@ -86,11 +86,10 @@ class CommandLineTests(unittest.TestCase):
         self.assertTrue(parsed.log_file == "some_log_file.txt")
 
     @mock.patch("os.path.exists")
-    def test_it_accepts_randomize(self, mock_exists):
+    def test_it_rejects_randomize_instead_of_reading_it_as_randomize_variants(self, mock_exists):
         mock_exists.return_value = True
-        test_args = [self.experiment_spec_mock, "--randomize"]
-        parsed = parser.parse_args(test_args)
-        self.assertTrue(parsed.randomize)
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            parser.parse_args([self.experiment_spec_mock, "--randomize"])
 
     @mock.patch("os.path.exists")
     def test_it_has_default_timeout(self, mock_exists):
@@ -98,13 +97,6 @@ class CommandLineTests(unittest.TestCase):
         test_args = [self.experiment_spec_mock]
         parsed = parser.parse_args(test_args)
         self.assertEqual(parsed.timeout, 60.0)
-
-    @mock.patch("os.path.exists")
-    def test_it_has_default_randomize(self, mock_exists):
-        mock_exists.return_value = True
-        test_args = [self.experiment_spec_mock]
-        parsed = parser.parse_args(test_args)
-        self.assertFalse(parsed.randomize)
 
     @mock.patch("os.path.exists")
     def test_it_has_default_times(self, mock_exists):

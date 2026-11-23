@@ -1,7 +1,7 @@
 """
 Purpose: Defines the base classes of treatment parameters.
 Functionality: TreatmentParams is the base class of the params of every treatment. The mixins and annotated types
-    check values that several treatments share, such as durations and the pods a treatment targets.
+    check values that several treatments share, such as time strings and the pods a treatment targets.
 Connection: Each treatment module defines a params model on top of these and names it in Treatment.Params. The spec model validates the params
     section of every treatment with it while parsing, see oxn.treatments.registry.TreatmentRegistry.
 """
@@ -11,7 +11,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from oxn.common.utils import time_string_format_regex, time_string_to_seconds, validate_time_string
+from oxn.common.utils import time_string_format_regex, validate_time_string
 from oxn.models.workload import WorkloadSelector
 
 
@@ -78,17 +78,6 @@ class UncheckedParams(TreatmentParams):
     model_config = ConfigDict(extra="allow", frozen=True)
 
 
-class DurationParams(TreatmentParams):
-    """Params of a runtime treatment that stays in place for a time"""
-
-    duration: TimeString
-    """How long the treatment stays in place"""
-
-    @property
-    def duration_seconds(self) -> float:
-        return time_string_to_seconds(self.duration)
-
-
 class PodSelectorParams(TreatmentParams):
     """Params that select the workload a treatment targets, on Kubernetes a deployment and its pods"""
 
@@ -104,7 +93,7 @@ class PodSelectorParams(TreatmentParams):
         return WorkloadSelector(namespace=self.namespace, label_selector=self.label_selector, label=self.label)
 
 
-class NetworkParams(PodSelectorParams, DurationParams):
+class NetworkParams(PodSelectorParams):
     """Params of a tc netem treatment"""
 
     interface: str

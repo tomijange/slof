@@ -71,6 +71,10 @@ With the section in the spec, the spec alone says what an experiment runs on. Ev
 3. Check that the SUE is ready.
 4. Create the load generator.
 
+```{note}
+[Change 31](31-treatment-stages.md) calls them setup treatments: the treatments with `stage: setup` in the spec.
+```
+
 **Why.**
 
 - **Compile-time treatments.** On Kubernetes they patch the running SUE and restart its pods, so the SUE has to exist first. With Docker Compose they change what gets built, so they still run before `orchestrate()`. Docker Compose is gone since [Removal of Docker Compose support](12-remove-docker-compose.md), so they now always run after it.

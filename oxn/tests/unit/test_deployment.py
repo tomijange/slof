@@ -364,10 +364,8 @@ class EngineOrderTest(unittest.TestCase):
 
     def test_kubernetes_treatments_and_the_load_generator_need_the_deployed_sue(self):
         names = self._call_order("kubernetes", "KubernetesOrchestrator")
-        self.assertLess(
-            names.index("orchestrator().orchestrate"), names.index("runner().execute_compile_time_treatments")
-        )
-        self.assertLess(names.index("runner().execute_compile_time_treatments"), names.index("generator"))
+        self.assertLess(names.index("orchestrator().orchestrate"), names.index("runner().apply_setup_treatments"))
+        self.assertLess(names.index("runner().apply_setup_treatments"), names.index("generator"))
 
 
 class EngineMissingResponseTest(unittest.TestCase):

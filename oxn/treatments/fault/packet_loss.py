@@ -3,7 +3,7 @@
 from pydantic import Field
 
 from oxn.models.treatment_params import NetworkParams
-from oxn.treatments.runtime.netem import NetemTreatment
+from oxn.treatments.fault.netem import NetemTreatment
 
 
 class PacketLossParams(NetworkParams):

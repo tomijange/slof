@@ -18,9 +18,11 @@ from pydantic import (
     SerializeAsAny,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 
-from oxn.models.treatment_params import TreatmentParams, UncheckedParams
+from oxn.common.utils import time_string_to_seconds
+from oxn.models.treatment_params import TimeString, TreatmentParams, UncheckedParams
 
 DEFAULT_TIMEOUT = "15m"
 """Default time to wait for a single deployment step"""
@@ -145,23 +147,54 @@ def _describe_errors(error: pydantic.ValidationError) -> str:
     )
 
 
+TreatmentStage = Literal["setup", "load"]
+"""When a treatment is applied, see TreatmentDescription.stage"""
+
+
 class TreatmentDescription(SpecModel):
     """
     A treatment
 
-    The action selects the treatment class, whose params model validates the params while the spec is parsed:
+    The action selects the treatment class, whose params model validates the params while the spec is parsed. stage,
+    wait and duration say when the runner applies and cleans it:
 
         treatments:
           - delay_treatment:
               action: delay
+              wait: 2m
+              duration: 10m
               params: {namespace: system-under-evaluation, label_selector: app.kubernetes.io/name,
-                       label: recommendation, interface: eth0, duration: 10m, delay_time: 45ms}
+                       label: recommendation, interface: eth0, delay_time: 45ms}
     """
 
     name: str
     action: str
-    params: SerializeAsAny[TreatmentParams] = Field(default_factory=UncheckedParams)
+    stage: TreatmentStage = "load"
+    """setup: applied in the order of the spec after the deploy and before the load, and kept until the load ends.
+    load: applied in the order of the spec while the load runs, each one after the previous one is done"""
+    wait: Optional[TimeString] = None
+    """Load stage only. How long to wait before the treatment, after the previous load treatment is done"""
+    duration: Optional[TimeString] = None
+    """Load stage only. How long the treatment stays in place before it is cleaned and the next one starts. Without
+    it, the next one starts right away and the treatment stays until the load ends"""
+    params: SerializeAsAny[TreatmentParams] = Field(default_factory=dict, validate_default=True)
     """The params as the model of the treatment class, UncheckedParams if treatments are not checked"""
+
+    @property
+    def wait_seconds(self) -> float:
+        return time_string_to_seconds(self.wait) if self.wait is not None else 0.0
+
+    @property
+    def duration_seconds(self) -> Optional[float]:
+        return time_string_to_seconds(self.duration) if self.duration is not None else None
+
+    @model_validator(mode="after")
+    def _timing_only_under_load(self) -> "TreatmentDescription":
+        if self.stage == "setup" and (self.wait is not None or self.duration is not None):
+            raise ValueError(
+                "wait and duration only apply to the load stage, a setup treatment stays until the load ends"
+            )
+        return self
 
     @field_validator("action")
     @classmethod
@@ -180,6 +213,9 @@ class TreatmentDescription(SpecModel):
         action = info.data.get("action")
         # without a valid action, the action field already reports the error
         model = catalog.params_model(action) if catalog is not None and action is not None else UncheckedParams
+        if model is not UncheckedParams and isinstance(params, dict) and "duration" in params:
+            if "duration" not in model.model_fields:
+                raise ValueError("duration moved from params to the treatment, next to action")
         try:
             return model.model_validate(params)
         except pydantic.ValidationError as e:

@@ -26,7 +26,7 @@ In GOXN, each treatment checked its own params in its constructor, with hand-wri
 
 | Name | Content |
 |---|---|
-| `DurationParams` | `duration` and the `duration_seconds` property |
+| `DurationParams` | `duration` and the `duration_seconds` property. Removed in [change 31](31-treatment-stages.md#treatments-only-apply-and-revert), `duration` is a field of the spec entry |
 | `PodSelectorParams` | `namespace`, `label_selector` and `label` |
 | `NetworkParams` | Both of the above and `interface`, for the tc netem treatments |
 | `TimeString` | A time string like `90s` or `1m30s` |

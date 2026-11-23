@@ -2,11 +2,10 @@
 
 import abc
 import logging
-import time
 from typing import TypeVar
 
 from oxn.common.log import log_exception
-from oxn.models.treatment import RuntimeTreatment
+from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import NetworkParams
 
 logger = logging.getLogger(__name__)
@@ -14,9 +13,9 @@ logger = logging.getLogger(__name__)
 N = TypeVar("N", bound=NetworkParams)
 
 
-class NetemTreatment(RuntimeTreatment[N], abc.ABC):
+class NetemTreatment(Treatment[N], abc.ABC):
     """
-    Apply a network fault for params.duration and remove it afterwards
+    Apply a network fault on inject and remove it on clean
 
     The orchestrator prepares the workload in preconditions(), on Kubernetes by adding the steering sidecar.
     Subclasses implement _apply() and name the fault in fault.
@@ -42,14 +41,12 @@ class NetemTreatment(RuntimeTreatment[N], abc.ABC):
     def inject(self) -> None:
         super().inject()
         workload = self.params.workload
-        duration = self.params.duration_seconds
         try:
             self._apply()
         except Exception as e:
             log_exception(logger, e, f"Failed to inject {self.fault} into the workload with {workload}")
             return
-        logger.info(f"Injected {self.fault} into the workload with {workload}. Waiting for {duration}s.")
-        time.sleep(duration)
+        logger.info(f"Injected {self.fault} into the workload with {workload}")
 
     def clean(self) -> None:
         super().clean()

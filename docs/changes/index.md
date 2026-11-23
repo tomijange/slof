@@ -35,6 +35,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 28-image-deployment-step
 29-locust-image
 30-deployment-resources-treatment
+31-treatment-stages
 ```
 
 ## In order
@@ -71,6 +72,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 28 | [Image deployment step](28-image-deployment-step.md) | An `image` step builds an image with `docker buildx` for the platforms of the nodes and pushes it, or imports it into the containerd of every node without a registry |
 | 29 | [Locust image of the spec](29-locust-image.md) | `loadgen.image` names the image of the in-cluster Locust, for example one with Playwright and a browser. `oxn` compiles the locust files of an in-cluster run instead of importing them |
 | 30 | [Deployment resources treatment](30-deployment-resources-treatment.md) | `deployment_resources` changes the CPU and memory requests and limits of a container of a deployment before the load and changes them back. Quantities and requests within limits are checked while the spec is parsed. The `Orchestrator` interface gets `get_resources` and `set_resources` |
+| 31 | [Treatment stages and packages](31-treatment-stages.md) | The spec says when a treatment runs, with `stage`, `wait` and `duration` per entry, and any treatment runs in either stage. The runner owns all timing and cleans the last treatment first. `duration` moves out of `params`. `scale_deployment` waits for its replicas, `kubernetes_kill` picks its pods on inject. No `--randomize`. No `RuntimeTreatment` and `CompileTimeTreatment`. Packages `fault/`, `workload/` and `telemetry/` |
 
 ## GOXN and now
 
@@ -87,10 +89,11 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | SUE lifecycle | `run_experiment_suite.sh` runs `helm` by hand | A `deployment` section in every spec, `oxn deploy` and `oxn teardown` | [3](03-deployment-section.md#what-deploy-and-teardown-do), [11](11-current-stack-specs.md#deployment-sections) | [Deployments](../deployments.md#shipped-setups) |
 | Images of the SUE | The images the charts name, local images built and delivered by hand | `image` deployment steps build and push or import them, `deployment_image` swaps the image of a container | [27](27-deployment-image-treatment.md#the-treatment), [28](28-image-deployment-step.md#the-image-step) | [Deployments](../deployments.md#images), [Experiments](../experiments.md#built-in-treatments) |
 | Resources of the SUE | The requests and limits the charts set | `deployment_resources` changes the CPU and memory requests and limits of a container | [30](30-deployment-resources-treatment.md#the-treatment) | [Experiments](../experiments.md#parameters) |
-| Run order on Kubernetes | Compile-time treatments, then deploy | Deploy, then compile-time treatments | [3](03-deployment-section.md#changed-run-order-on-kubernetes) | [Architecture](../architecture.md#one-experiment-run) |
+| Run order on Kubernetes | Compile-time treatments, then deploy | Deploy, then setup treatments | [3](03-deployment-section.md#changed-run-order-on-kubernetes), [31](31-treatment-stages.md#the-runner-owns-the-timing) | [Architecture](../architecture.md#one-experiment-run) |
+| Treatment timing | Fixed by the class with `is_runtime()`. Runtime treatments one after another, each sleeping for its `duration` param | `stage`, `wait` and `duration` per spec entry, applied by the runner. Any treatment in either stage, sequences and stacked treatments, cleaned last one first | [31](31-treatment-stages.md#stage-wait-and-duration) | [Experiments](../experiments.md#when-treatments-run) |
 | Cluster access | Direct HTTP to pod and cluster IPs, `oxn` inside the cluster network | Kubernetes API server proxy | [4](04-api-server-proxy.md#the-cluster-proxy) | [Deployments](../deployments.md#reaching-the-cluster-network) |
 | Cluster setup | `setup/*.sh` and README commands | `oxn setup`, no `setup/` folder | [5](05-oxn-setup.md#the-command), [14](14-remove-setup-scripts.md#setup-scripts) | [Getting started](../getting-started.md#prepare-the-cluster) |
-| Treatments | Kubernetes and Docker-only treatments, `is_runtime()` per class, `treatment_keys`, Kubernetes objects in every Kubernetes treatment | No Docker-only treatments, a runtime and a compile-time package, `TreatmentRegistry`. All but two use only the `Orchestrator` interface | [12](12-remove-docker-compose.md#treatments), [16](16-refactorings.md#treatment-modules), [19](19-treatment-params.md#treatment-registry), [20](20-orchestrator-interface.md#treatments) | [Experiments](../experiments.md#treatments) |
+| Treatments | Kubernetes and Docker-only treatments, `is_runtime()` per class, `treatment_keys`, Kubernetes objects in every Kubernetes treatment | No Docker-only treatments, one `Treatment` base class, packages by what a treatment changes, `TreatmentRegistry`. All but two use only the `Orchestrator` interface | [12](12-remove-docker-compose.md#treatments), [16](16-refactorings.md#treatment-modules), [19](19-treatment-params.md#treatment-registry), [20](20-orchestrator-interface.md#treatments), [31](31-treatment-stages.md#packages-by-what-a-treatment-changes) | [Experiments](../experiments.md#treatments) |
 | Cleanup after an error or ctrl-c | Two flags, a failed or interrupted deployment is left behind | `Engine.phase`, every phase from deployment to teardown is cleaned up | [16](16-refactorings.md#engine-phases) | [Architecture](../architecture.md#phases-and-cleanup) |
 | Experiment key in reports | `e3b0c442` for every spec | Hash of the spec path, and of the variant for a spec with a matrix | [16](16-refactorings.md#experiment-key), [21](21-experiment-matrix.md#results) | [Experiments](../experiments.md#results) |
 | Experiment variants | One spec file per combination of values, 23 `recommendation_k8_*` specs | A `matrix` section in one spec, one variant per combination, 5 `recommendation_k8_*` specs with 31 variants | [21](21-experiment-matrix.md#the-matrix-section), [22](22-matrix-specs.md#the-specs) | [Experiments](../experiments.md#matrix), [Experiment design](../experiment-design.md#the-specs-and-what-to-compare) |
@@ -128,6 +131,7 @@ What the changes so far leave open:
 | Image steps rebuild on every deploy, `push` has not run against a registry, and `import` is only tested on MicroK8s. | [28](28-image-deployment-step.md#known-limitations) |
 | `oxn` does not notice Locust pods that fail to start, the pods have no resource requests or limits, and the Locust version of an image of the spec is not checked. | [29](29-locust-image.md#known-limitations) |
 | `deployment_resources` only sets CPU and memory of one container, and requests no node has room for are only noticed when the rollout times out. | [30](30-deployment-resources-treatment.md#known-limitations) |
+| Timed load treatments cannot overlap, the rollout timeout of `scale_deployment` is fixed, `kubernetes_kill` does not wait for replaced pods, and an old spec without `stage: setup` runs its former compile-time treatments during the load. | [31](31-treatment-stages.md#known-limitations) |
 
 ## Writing a change page
 

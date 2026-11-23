@@ -13,13 +13,18 @@ from oxn.models.workload import ContainerResources, WorkloadInstance, WorkloadSe
 from oxn.orchestration.kubernetes_orchestrator import PROMETHEUS, KubernetesOrchestrator
 from oxn.steering.steering_controller import SIDECAR_CONTAINER_NAME, SteeringController
 from oxn.tests.unit.spec_mocks import kubernetes_experiment
-from oxn.treatments.compile_time import DeploymentImageTreatment, DeploymentResourcesTreatment
+from oxn.treatments.empty import EmptyKubernetesTreatment
+from oxn.treatments.fault import KillTreatment, NetworkDelayTreatment
 from oxn.treatments.registry import TreatmentRegistry
-from oxn.treatments.runtime import EmptyKubernetesTreatment, KillTreatment, NetworkDelayTreatment
+from oxn.treatments.workload import DeploymentImageTreatment, DeploymentResourcesTreatment, DeploymentScaleTreatment
 
 SELECTOR = {"namespace": "sue", "label_selector": "app.kubernetes.io/name", "label": "ad"}
 WORKLOAD = WorkloadSelector(namespace="sue", label_selector="app.kubernetes.io/name", label="ad")
 KUBERNETES_ONLY = {"empty_kubernetes", "security_context_kubernetes"}
+
+
+def running(name: str) -> WorkloadInstance:
+    return WorkloadInstance(name=name, namespace="sue", state="Running", running=True)
 
 
 def generic_orchestrator() -> mock.Mock:
@@ -61,13 +66,12 @@ class TreatmentOrchestratorTest(unittest.TestCase):
 
     def test_building_a_kubernetes_treatment_for_another_orchestrator_fails(self):
         with self.assertRaises(OxnException) as raised:
-            EmptyKubernetesTreatment(params={"duration": "1s"}, name="wait", orchestrator=generic_orchestrator())
+            EmptyKubernetesTreatment(params={}, name="wait", orchestrator=generic_orchestrator())
         self.assertIn("only supported for Kubernetes", str(raised.exception.explanation))
 
-    @mock.patch("oxn.treatments.runtime.netem.time.sleep")
-    def test_network_treatments_use_the_interface(self, sleep):
+    def test_network_treatments_use_the_interface(self):
         orchestrator = generic_orchestrator()
-        params = {**SELECTOR, "interface": "eth0", "duration": "5s", "delay_time": "90ms"}
+        params = {**SELECTOR, "interface": "eth0", "delay_time": "90ms"}
         treatment = NetworkDelayTreatment(params=params, name="delay", orchestrator=orchestrator)
 
         self.assertTrue(treatment.preconditions())
@@ -79,27 +83,61 @@ class TreatmentOrchestratorTest(unittest.TestCase):
             WORKLOAD, interface="eth0", delay_time="90ms", jitter="0ms", correlation="0%"
         )
         orchestrator.remove_network_faults.assert_called_once_with(WORKLOAD, "eth0")
-        sleep.assert_called_once_with(5)
 
-    def test_kill_needs_enough_running_instances(self):
+    def test_kill_only_needs_the_workload_to_exist_before_the_load(self):
         orchestrator = generic_orchestrator()
-        orchestrator.get_instances.return_value = [
-            WorkloadInstance(name="ad-0", namespace="sue", state="Running", running=True),
-            WorkloadInstance(name="ad-1", namespace="sue", state="Pending", running=False),
-        ]
-        for amount, expected in ((3, "higher than the amount"), (2, "ad-1")):
-            treatment = KillTreatment(
-                params={**SELECTOR, "amount_to_kill": amount}, name="k", orchestrator=orchestrator
-            )
-            with self.subTest(amount=amount):
-                self.assertFalse(treatment.preconditions())
-                self.assertIn(expected, treatment.messages[0])
+        orchestrator.get_instances.side_effect = OrchestratorResourceNotFoundException(message="No pods found")
+        treatment = KillTreatment(params={**SELECTOR, "amount_to_kill": 3}, name="k", orchestrator=orchestrator)
+        self.assertFalse(treatment.preconditions())
+        self.assertIn("No pods found", treatment.messages[0])
 
-        orchestrator.get_instances.return_value = orchestrator.get_instances.return_value[:1]
-        treatment = KillTreatment(params={**SELECTOR, "amount_to_kill": 1}, name="k", orchestrator=orchestrator)
+        orchestrator.get_instances.side_effect = None
+        orchestrator.get_instances.return_value = [running("ad-0")]
+        treatment = KillTreatment(params={**SELECTOR, "amount_to_kill": 3}, name="k", orchestrator=orchestrator)
+        # three to kill and one running is fine here, a scale step in the load can add more
         self.assertTrue(treatment.preconditions())
+        orchestrator.kill_instance.assert_not_called()
+
+    def test_kill_picks_running_instances_when_it_is_injected(self):
+        orchestrator = generic_orchestrator()
+        orchestrator.get_instances.return_value = [running("ad-0")]
+        treatment = KillTreatment(params={**SELECTOR, "amount_to_kill": 2}, name="k", orchestrator=orchestrator)
+        self.assertTrue(treatment.preconditions())
+
+        # a scale step in the load replaced the pod the preconditions saw
+        pending = WorkloadInstance(name="ad-3", namespace="sue", state="Pending", running=False)
+        orchestrator.get_instances.return_value = [running("ad-1"), pending, running("ad-2")]
         treatment.inject()
-        orchestrator.kill_instance.assert_called_once_with(orchestrator.get_instances.return_value[0])
+        self.assertEqual(
+            orchestrator.kill_instance.call_args_list, [mock.call(running("ad-1")), mock.call(running("ad-2"))]
+        )
+        self.assertEqual([instance.name for instance in treatment.killed], ["ad-1", "ad-2"])
+
+    def test_kill_kills_nothing_if_too_few_instances_run(self):
+        orchestrator = generic_orchestrator()
+        pending = WorkloadInstance(name="ad-1", namespace="sue", state="Pending", running=False)
+        orchestrator.get_instances.return_value = [running("ad-0"), pending]
+        treatment = KillTreatment(params={**SELECTOR, "amount_to_kill": 2}, name="k", orchestrator=orchestrator)
+        treatment.inject()
+        orchestrator.kill_instance.assert_not_called()
+        self.assertIn("2 to kill, but only 1 running", treatment.messages[0])
+
+    def test_scaling_goes_back_to_the_replicas_before(self):
+        orchestrator = generic_orchestrator()
+        orchestrator.get_replicas.return_value = 1
+        treatment = DeploymentScaleTreatment(params={**SELECTOR, "scale_to": 3}, name="s", orchestrator=orchestrator)
+        treatment.inject()
+        treatment.clean()
+        self.assertEqual(orchestrator.scale.call_args_list, [mock.call(WORKLOAD, 3), mock.call(WORKLOAD, 1)])
+
+    def test_scaling_back_does_nothing_if_the_replicas_could_not_be_read(self):
+        orchestrator = generic_orchestrator()
+        orchestrator.get_replicas.side_effect = OrchestratorResourceNotFoundException(message="No deployment")
+        treatment = DeploymentScaleTreatment(params={**SELECTOR, "scale_to": 3}, name="s", orchestrator=orchestrator)
+        treatment.inject()
+        treatment.clean()
+        orchestrator.scale.assert_not_called()
+        self.assertIn("No deployment", treatment.messages[0])
 
     def test_the_image_is_changed_and_changed_back(self):
         orchestrator = generic_orchestrator()
@@ -246,6 +284,15 @@ class KubernetesOrchestratorTest(unittest.TestCase):
         self.assertEqual(self.orchestrator.get_image(WORKLOAD, SIDECAR_CONTAINER_NAME), "steering:1")
         with self.assertRaises(OrchestratorResourceNotFoundException):
             self.orchestrator.get_image(WORKLOAD, "other")
+
+    @mock.patch.object(KubernetesOrchestrator, "_wait_until_rollout_done")
+    def test_scaling_waits_until_the_replicas_are_available(self, wait):
+        found = self._deployment("ad")
+        self.orchestrator.scale(WORKLOAD, 3)
+        self.apps.patch_namespaced_deployment_scale.assert_called_once_with(
+            name="ad", namespace="sue", body={"spec": {"replicas": 3}}
+        )
+        wait.assert_called_once_with(found, "scaling to 3 replicas")
 
     @mock.patch.object(KubernetesOrchestrator, "_wait_until_rollout_done")
     def test_setting_an_image_patches_only_that_container_and_waits_for_the_rollout(self, wait):

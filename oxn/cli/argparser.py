@@ -56,6 +56,8 @@ def add_only_option(target):
 
 parser = argparse.ArgumentParser(
     prog="oxn",
+    # without abbreviations, a removed option such as --randomize fails instead of matching --randomize-variants
+    allow_abbrev=False,
     description="Observability experiments engine",
     usage="%(prog)s [-h] spec [options]\n       %(prog)s {setup,plan,deploy,teardown,schema} ...",
     epilog="Other commands: 'oxn setup' guides you through preparing a cluster, 'oxn plan <spec>' lists the runs "
@@ -83,12 +85,6 @@ parser.add_argument(
     dest="report",
     type=str,
     help="Create an experiment report in the specified directory. Make sure that the directory exists. The report will be named report_<timestamp>.yaml",
-)
-parser.add_argument(
-    "--randomize",
-    action="store_true",
-    help="Randomize the treatment execution order. Per default, treatments are executed in the order given in the "
-    "experiment specification",
 )
 parser.add_argument(
     "--randomize-variants",

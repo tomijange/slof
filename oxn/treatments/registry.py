@@ -15,22 +15,23 @@ from oxn.models.experiment_spec import TreatmentDescription
 from oxn.models.orchestrator import Orchestrator
 from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import TreatmentParams
-from oxn.treatments.compile_time import (
-    DeploymentImageTreatment,
-    DeploymentResourcesTreatment,
-    DeploymentScaleTreatment,
-    KubernetesApplySecurityContextTreatment,
-    MetricsExportIntervalTreatment,
-    ProbabilisticHeadSamplingTreatment,
-    PrometheusIntervalTreatment,
-)
-from oxn.treatments.runtime import (
-    EmptyKubernetesTreatment,
-    EmptyTreatment,
+from oxn.treatments.empty import EmptyKubernetesTreatment, EmptyTreatment
+from oxn.treatments.fault import (
     KillTreatment,
     NetworkDelayTreatment,
     PacketCorruptionTreatment,
     PacketLossTreatment,
+)
+from oxn.treatments.telemetry import (
+    MetricsExportIntervalTreatment,
+    ProbabilisticHeadSamplingTreatment,
+    PrometheusIntervalTreatment,
+)
+from oxn.treatments.workload import (
+    DeploymentImageTreatment,
+    DeploymentResourcesTreatment,
+    DeploymentScaleTreatment,
+    KubernetesApplySecurityContextTreatment,
 )
 
 logger = logging.getLogger(__name__)

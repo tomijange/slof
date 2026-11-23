@@ -27,19 +27,18 @@ matrix:
       treatment:
         empty_treatment:
           action: empty
-          params:
-            duration: 60m
+          duration: 60m
     delay:
       treatment:
         delay_treatment:
           action: delay
+          duration: 60m
           params:
             namespace: system-under-evaluation
             label_selector: app.kubernetes.io/name
             label: recommendation
             delay_time: 45ms
             delay_jitter: 45ms
-            duration: 60m
             interface: eth0
   telemetry:
     defaults:
@@ -48,6 +47,7 @@ matrix:
       treatments:
         - probabilistic_head_sampling_rate:
             action: kube_probl
+            stage: setup
             params:
               sampling_percentage: 5.0
               hash_seed: 22
@@ -55,6 +55,7 @@ matrix:
       treatments:
         - probabilistic_head_sampling_rate:
             action: kube_probl
+            stage: setup
             params:
               sampling_percentage: 10.0
               hash_seed: 22
@@ -62,6 +63,7 @@ matrix:
       treatments:
         - ensure_otel_metric_interval:
             action: kubernetes_otel_metrics_interval
+            stage: setup
             params:
               namespace: system-under-evaluation
               label_selector: app.kubernetes.io/component
