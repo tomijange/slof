@@ -59,6 +59,10 @@ class Orchestrator(ABC):
         """Return a session for external urls, with the credentials they need"""
 
     # Workloads
+    #
+    # Methods that change a workload return right after the change. A caller that needs the change in place, as most
+    # treatments do, calls wait_for_rollout. So a treatment can change several workloads before it waits for them.
+    # restart is the exception: it waits, as the setters of the telemetry configuration rely on it.
 
     @abstractmethod
     def get_instances(self, workload: WorkloadSelector) -> List[WorkloadInstance]:
@@ -74,7 +78,7 @@ class Orchestrator(ABC):
 
     @abstractmethod
     def scale(self, workload: WorkloadSelector, replicas: int) -> None:
-        """Set how many copies of a workload should run and wait until that many are available"""
+        """Set how many copies of a workload should run. wait_for_rollout waits until that many are available"""
 
     @abstractmethod
     def restart(self, workload: WorkloadSelector) -> None:
@@ -90,7 +94,7 @@ class Orchestrator(ABC):
 
     @abstractmethod
     def set_environment_variable(self, workload: WorkloadSelector, name: str, value: str) -> None:
-        """Set an environment variable of the main container of a workload, which restarts its copies"""
+        """Set an environment variable of the main container of a workload, which replaces its copies"""
 
     @abstractmethod
     def get_image(self, workload: WorkloadSelector, container: Optional[str] = None) -> str:
@@ -101,7 +105,7 @@ class Orchestrator(ABC):
         """
         Change the image of a container of a workload, by default of its main container
 
-        Replaces the copies of the workload and waits until every copy runs the new image.
+        Replaces the copies of the workload. wait_for_rollout waits until every copy runs the new image.
         """
 
     @abstractmethod
@@ -116,14 +120,27 @@ class Orchestrator(ABC):
         Set the resource requests and limits of a container of a workload, by default of its main container
 
         The container gets exactly these requests and limits, resources missing from them are removed. Replaces the
-        copies of the workload and waits until every copy runs with them.
+        copies of the workload. wait_for_rollout waits until every copy runs with them.
+        """
+
+    @abstractmethod
+    def wait_for_rollout(self, workload: WorkloadSelector, reason: str) -> None:
+        """
+        Wait until every copy of a workload runs its current configuration and is available
+
+        Returns right away if nothing changed. reason says what changed, for the log. Raises an OrchestratorException
+        if the rollout does not finish in time.
         """
 
     # Network faults with tc netem, inside every copy of a workload
 
     @abstractmethod
     def prepare_network_faults(self, workload: WorkloadSelector) -> None:
-        """Make the copies of a workload able to take network faults, for example by adding a helper container"""
+        """
+        Make the copies of a workload able to take network faults, for example by adding a helper container
+
+        That can replace the copies. wait_for_rollout waits until they run again.
+        """
 
     @abstractmethod
     def set_network_delay(

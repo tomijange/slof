@@ -131,7 +131,7 @@ SPEC_DIR_CONTEXT_KEY = "spec_dir"
 """Key of the folder of the spec file in the validation context, which relative paths in the spec are resolved against"""
 
 
-def _resolve_path(path: str, info: ValidationInfo) -> str:
+def resolve_spec_path(path: str, info: ValidationInfo) -> str:
     """A relative path joined with the folder of the spec file, if the context names it. Absolute paths stay as they are"""
     spec_dir = (info.context or {}).get(SPEC_DIR_CONTEXT_KEY)
     if spec_dir is None or os.path.isabs(path):
@@ -217,7 +217,8 @@ class TreatmentDescription(SpecModel):
             if "duration" not in model.model_fields:
                 raise ValueError("duration moved from params to the treatment, next to action")
         try:
-            return model.model_validate(params)
+            # the context gives params the folder of the spec, for paths relative to it
+            return model.model_validate(params, context=info.context)
         except pydantic.ValidationError as e:
             raise ValueError(_describe_errors(e))
 
@@ -239,7 +240,7 @@ class HelmRelease(SpecModel):
     @field_validator("values")
     @classmethod
     def _values_next_to_the_spec(cls, values: List[str], info: ValidationInfo) -> List[str]:
-        return [_resolve_path(path, info) for path in values]
+        return [resolve_spec_path(path, info) for path in values]
 
     def install_command(self) -> List[str]:
         command = ["helm", "upgrade", "--install", self.release, self.chart]
@@ -278,7 +279,7 @@ class Manifests(SpecModel):
     @field_validator("paths")
     @classmethod
     def _paths_next_to_the_spec(cls, paths: List[str], info: ValidationInfo) -> List[str]:
-        return [_resolve_path(path, info) for path in paths]
+        return [resolve_spec_path(path, info) for path in paths]
 
     def _namespace_args(self) -> List[str]:
         return ["--namespace", self.namespace] if self.namespace else []
@@ -335,7 +336,7 @@ class ImageBuild(SpecModel):
     @field_validator("context", "dockerfile")
     @classmethod
     def _paths_next_to_the_spec(cls, path: Optional[str], info: ValidationInfo) -> Optional[str]:
-        return None if path is None else _resolve_path(path, info)
+        return None if path is None else resolve_spec_path(path, info)
 
     @field_validator("name")
     @classmethod
@@ -437,7 +438,7 @@ class LocustFile(SpecModel):
     @field_validator("path")
     @classmethod
     def _path_next_to_the_spec(cls, path: str, info: ValidationInfo) -> str:
-        return _resolve_path(path, info)
+        return resolve_spec_path(path, info)
 
 
 class LoadgenTarget(ServiceReference):
@@ -469,7 +470,7 @@ class Loadgen(SpecModel):
     @field_validator("data_files")
     @classmethod
     def _data_files_next_to_the_spec(cls, paths: List[str], info: ValidationInfo) -> List[str]:
-        return [_resolve_path(path, info) for path in paths]
+        return [resolve_spec_path(path, info) for path in paths]
 
     @field_validator("image")
     @classmethod

@@ -13,6 +13,7 @@ import uuid
 from typing import Callable, Dict, List, Optional, Tuple
 
 from oxn.common import utils
+from oxn.common.errors import OxnException
 from oxn.common.utils import utc_timestamp
 from oxn.core.matrix import Variant
 from oxn.models.experiment_spec import ExperimentSpec, TreatmentDescription, TreatmentStage
@@ -117,8 +118,28 @@ class ExperimentRunner:
         for treatment in self.config.experiment.treatments:
             self.descriptions[treatment.name] = treatment
             self.treatments[treatment.name] = self.treatment_registry.build(treatment, orchestrator=self.orchestrator)
+            self._check_steps(self.treatments[treatment.name], treatment)
             logger.debug("Successfully built treatment %s", self.treatments[treatment.name])
         logger.info("Built %s treatments: %s", len(self.treatments), list(self.treatments))
+
+    @staticmethod
+    def _check_steps(treatment: Treatment, description: TreatmentDescription) -> None:
+        """Reject steps the runner cannot apply, before anything is deployed"""
+        steps = treatment.steps()
+        if not steps:
+            return
+        if description.stage != "load":
+            raise OxnException(
+                message=f"Treatment {treatment.name} applies {len(steps)} steps and needs stage: load",
+                explanation="Steps are applied at their offsets after the injection, which only the load stage has",
+            )
+        duration = description.duration_seconds
+        if duration is not None and duration < steps[-1].offset:
+            raise OxnException(
+                message=f"Treatment {treatment.name} ends before its last step",
+                explanation=f"Its duration is {description.duration}, its last step comes {steps[-1].offset:.0f}s "
+                "after the injection. Make the duration longer or leave it out",
+            )
 
     def _stage(self, stage: TreatmentStage) -> List[Tuple[Treatment, TreatmentDescription]]:
         """The treatments of a stage with their descriptions, in the order of the spec"""
@@ -169,16 +190,32 @@ class ExperimentRunner:
                 logger.info(f"Waiting {description.wait} before treatment {treatment.name}")
                 time.sleep(description.wait_seconds)
             self._inject(treatment, on_change)
+            injected = time.monotonic()
+            self._apply_steps(treatment, injected, on_change)
             duration = description.duration_seconds
             if duration is None:
                 logger.info(f"Treatment {treatment.name} stays until the load ends")
                 continue
             logger.info(f"Keeping treatment {treatment.name} for {description.duration}")
-            time.sleep(duration)
+            # the steps took part of the duration already
+            time.sleep(max(0.0, duration - (time.monotonic() - injected)) if treatment.steps() else duration)
             self._clean(treatment, on_change)
             if treatment.start is not None and treatment.end is not None:
                 logger.info(f"Treatment {treatment.name} took {treatment.end - treatment.start:.1f}s")
         logger.info("Ran load treatments")
+
+    def _apply_steps(self, treatment: Treatment, injected: float, on_change: Optional[Callable[[], None]]) -> None:
+        """Apply the steps of a treatment at their offsets after injected, a time.monotonic() value"""
+        for step in treatment.steps():
+            delay = injected + step.offset - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            elif delay < -1:
+                logger.warning(f"Step of {treatment.name} at {step.offset:.0f}s starts {-delay:.0f}s late")
+            logger.info(f"Treatment {treatment.name}, step at {step.offset:.0f}s: {step.description}")
+            treatment.apply_step(step)
+            if on_change is not None:
+                on_change()
 
     def clean_treatments(self) -> None:
         """Clean every treatment that is still in place, the last one injected first"""

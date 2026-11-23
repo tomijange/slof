@@ -48,6 +48,10 @@ treatments:
 
 ## Orchestrator methods
 
+```{note}
+Since [change 32](32-carbon-autoscale.md#treatments-wait-for-their-changes), `set_image` returns right after the patch, and `deployment_image` waits with `wait_for_rollout`.
+```
+
 **Now documented in:** [Architecture](../architecture.md#orchestrators)
 
 The `Orchestrator` interface gets two workload methods:

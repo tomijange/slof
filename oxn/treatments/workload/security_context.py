@@ -5,6 +5,7 @@ from typing import List
 
 from pydantic import Field
 
+from oxn.common.errors import OxnException
 from oxn.models.treatment_params import PodSelectorParams, TreatmentParams
 from oxn.treatments.kubernetes import KubernetesTreatment
 
@@ -65,7 +66,10 @@ class KubernetesApplySecurityContextTreatment(KubernetesTreatment[SecurityContex
         logger.info(
             f"Applied security context to deployment in {namespace} with {label_selector}={label} with result {error_code}: {error}"
         )
-        # TODO: check if the deployment was actually updated and if so, wait for the deployment to be ready
+        try:
+            self.orchestrator.wait_for_rollout(self.params.workload, "applying the security context")
+        except OxnException as e:
+            self.messages.append(str(e.message))
 
     def preconditions(self) -> bool:
         return True

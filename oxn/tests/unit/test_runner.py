@@ -82,6 +82,7 @@ class ScheduleTest(unittest.TestCase):
         treatment.name = name
         treatment.inject.side_effect = lambda: self.events.append(("inject", name))
         treatment.clean.side_effect = lambda: self.events.append(("clean", name))
+        treatment.steps.return_value = []
         self.runner.treatments[name] = treatment
         self.runner.descriptions[name] = TreatmentDescription(name=name, action="empty", **entry)
         return treatment

@@ -270,7 +270,7 @@ treatments:
 
 When the last load treatment is done, `oxn` cleans every treatment still in place, the last one injected first: here `more_cpu`, then `scale_to_2`, then `sampling`. Two treatments that change the same deployment therefore restore it step by step to its state before the first one. The response windows end `right_window` after this cleanup.
 
-`wait` and `duration` count from when `inject` returns. `scale_deployment`, `deployment_image` and `deployment_resources` return when the rollout is done: every replica runs the new state and is available. They fail after 300 seconds and add a message to the run. `kubernetes_kill` picks the pods it kills when it is injected, from the ones running then, so it sees the replicas of an earlier scale step.
+`wait` and `duration` count from when `inject` returns. `scale_deployment`, `deployment_image`, `deployment_resources`, `kubernetes_otel_metrics_interval` and `security_context_kubernetes` return when the rollout is done: every replica runs the new state and is available. They fail after 300 seconds and add a message to the run. `kubernetes_kill` picks the pods it kills when it is injected, from the ones running then, so it sees the replicas of an earlier scale step.
 
 Each treatment gets a column in the response data that marks the time from its injection until it is cleaned, see [Experiment design](experiment-design.md#windows-and-labels).
 
@@ -295,6 +295,7 @@ The package says what a treatment changes. The shipped specs run the `telemetry`
 | `deployment_image` | `workload/` | Changes the image of a container of a deployment, waits for the rollout, and changes it back |
 | `deployment_resources` | `workload/` | Changes the CPU and memory requests and limits of a container of a deployment, waits for the rollout, and changes them back |
 | `security_context_kubernetes` | `workload/` | Adds Linux capabilities to every container of a deployment. Clean keeps them |
+| `carbon_autoscale` | `workload/` | Changes the replicas, requests and limits of several deployments along a carbon intensity curve, by the bands of a policy, and changes them back. Load stage only, see [Carbon-aware scaling](#carbon-aware-scaling) |
 
 All of them except `empty_kubernetes` and `security_context_kubernetes` only use the [orchestrator interface](architecture.md#orchestrators), so they would also run with another orchestrator. The `kubernetes` in the other action names is historical.
 
@@ -316,6 +317,7 @@ Parameters without a default are required.
 | `scale_to` | `scale_deployment` | Integer, at least 0 | |
 | `image` | `deployment_image` | Image reference, like `ghcr.io/open-telemetry/demo:2.0.2-recommendation` | |
 | `container` | `deployment_image`, `deployment_resources` | Name of a container of the deployment | The first container of the pod template |
+| `targets`, `intensity`, `replay_over`, `evaluate_every`, `min_hold`, `policy` | `carbon_autoscale` | See [Carbon-aware scaling](#carbon-aware-scaling). It takes `namespace` and `label_selector`, and the `label` of each target | |
 | `requests`, `limits` | `deployment_resources` | `{cpu: 500m, memory: 256Mi}`, at least one of the two. CPU in cores or millicores like `2`, `0.5` or `500m`, memory in bytes like `256Mi` or `1Gi`. `256m` is rejected, it means 0.256 bytes. At least one of `requests` and `limits`, and no request above its limit | Resources left out keep the values of the chart |
 | `sampling_percentage` | `kube_probl` | Number from 0 to 100. Above 20, `oxn` warns | |
 | `hash_seed` | `kube_probl` | Integer | |
@@ -346,30 +348,92 @@ experiment:
 
 Each treatment module in `oxn/treatments/fault/`, `workload/` and `telemetry/` defines its parameters as a pydantic model next to the treatment class. The shared parts, such as the time string and the deployment selector, are in `oxn/models/treatment_params.py`.
 
+### Carbon-aware scaling
+
+`carbon_autoscale` emulates an autoscaler that follows the carbon intensity of the grid. It replays a fixed intensity curve and sets the replicas, requests and limits of the services of an application by the bands of a policy. A band applies to every target at once, as an autoscaler of the whole application would, and a target can override what a band sets for it. It is open loop: it decides from the curve, the policy and the time since its injection, never from what the SUE does. So every run of a spec scales at the same times to the same states, and differences between runs come from the SUE, not from the scaler. Carbon-aware scalers in practice are closed loop and read a live intensity API, so they cannot be repeated.
+
+The example replays one day of hourly intensities over 24 minutes and scales three services, of which the frontend proxy keeps at least 2 replicas. Its CSV file stands for an export of your own, `oxn` ships no intensity data:
+
+```yaml
+treatments:
+  - carbon_scaling:
+      action: carbon_autoscale
+      duration: 24m
+      params:
+        namespace: system-under-evaluation
+        label_selector: app.kubernetes.io/name
+        targets:
+          - { label: frontend }
+          - { label: recommendation }
+          - { label: frontend-proxy, overrides: [{}, {}, { replicas: 2 }] }
+        intensity:
+          file: ../data/carbon/DE-2025-hourly.csv
+          value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)"
+          start: "2025-04-04T00:00:00Z"
+          length: 24h
+        replay_over: 24m
+        evaluate_every: 1m
+        min_hold: 2m
+        policy:
+          - { below: 150, replicas: 3, limits: { cpu: "1" } }
+          - { below: 300, replicas: 2, limits: { cpu: 500m } }
+          - { replicas: 1, limits: { cpu: 250m } }
+```
+
+| Parameter | Format | Default |
+|---|---|---|
+| `namespace`, `label_selector` | Where the targets are and the label key that selects them | |
+| `targets` | The deployments to scale, at least one, each with the value of the label as `label` | |
+| `targets[].namespace`, `targets[].label_selector` | For a target elsewhere | Those of the treatment |
+| `targets[].container` | The container whose resources change | The first container of the pod template |
+| `targets[].overrides` | One entry per band, in its order, with the `replicas`, `requests` and `limits` this target runs with instead. `{}` keeps the band. Resources merge per name, so `{ limits: { memory: 1Gi } }` keeps the band's CPU limit | None |
+| `intensity.points` | `[time, gCO2/kWh]` pairs, ordered by time, at least two. Times are offsets like `6h`, or dates and times like `2024-06-12T00:00:00Z` | |
+| `intensity.file` | Instead of `points`: a CSV file with a header row and one row per time, relative to the spec, for example an Electricity Maps export. Times without time zone are read as UTC. Name the column exactly as in the header, Electricity Maps writes `gCO₂eq` with a subscript | |
+| `intensity.time_column`, `intensity.value_column` | Columns of the file | The first and the second column |
+| `intensity.start` | Where the replayed window starts, of the same kind as the times | The first time |
+| `intensity.length` | How much of the trace the window covers, as a time string | Until the last time |
+| `intensity.interpolation` | `step`: each value holds until the next time, as for hourly averages. `linear`: values in between are interpolated | `step` |
+| `replay_over` | The real time the window is replayed over. 24 h of trace over `24m` runs 60 times faster | |
+| `evaluate_every` | The real time between two evaluations of the policy, the first one at the injection | |
+| `min_hold` | The real time a band stays in place at least before the next change | None |
+| `policy` | Bands ordered by `below`, each with `replicas`, `requests` and `limits`. The first band whose `below` is above the intensity applies to every target, the last band has no `below`. A band leaves out what the targets keep from before the treatment | |
+
+`oxn` reads the curve while it parses the spec, so a missing file, a wrong column, times out of order or a window outside the trace stop the run before the deploy. It then plans every evaluation: at each `evaluate_every`, it maps the real time to the trace time, looks up the intensity and picks the band. `oxn` also rejects a target listed twice, overrides that are not one per band, and a band or override that gives a target a request above its limit. A band change becomes a step of the treatment. The runner applies each step at its offset after the injection. A step changes the targets in up to three waves: the ones that scale down, then the ones whose resources change, then the ones that scale up, so fewer pods restart with new resources. Each wave changes all its targets first and then waits for their rollouts, so a step takes as long as its slowest rollouts, not their sum. A failing target adds a message to the run and does not stop the others. A slow rollout shortens the time until the next step, it does not shift the later steps.
+
+The treatment runs in the load stage only. Set `duration` to `replay_over` to give every target its replicas and resources from before when the replay ends. If `inject` cannot read the state of every target, the treatment changes nothing. Without `duration`, the last band stays until the load ends. A `duration` shorter than the last step stops the run before the deploy.
+
+The treatment writes one row per evaluation and target to the store, under `treatment_<name>`, see [Results](#results): the planned `timestamp`, the `target` label, `trace_time` in seconds into the window, `intensity`, the `wanted_band` of the policy and the `band` in place after `min_hold`, whether it `change`d, the `replicas`, `cpu_request`, `cpu_limit`, `memory_request` and `memory_limit` the target runs with in the band, and for a change `applied_at`, when the step started, and `ready_at`, when the target was in place. To estimate emissions, multiply the energy responses of [Kepler](tools/kepler.md) by the `intensity` at their time. With a replay faster than real time, these are relative numbers to compare policies, not the emissions of a real day.
+
 ### Own treatments
 
 `--extend FILE` loads the treatment classes from a Python file. A treatment subclasses `Treatment` from `oxn/models/treatment.py`, sets `action` to the key it is selected with and `Params` to its params model. `oxn` checks its params like those of the built-in treatments, and an own treatment with the action of a built-in one replaces it.
 
-`inject` applies the change and returns, `clean` reverts it. Neither waits for the treatment's time, the runner does that with the `wait` and `duration` of the spec, so the treatment works in both stages.
+`inject` applies the change and returns, `clean` reverts it. Neither waits for the treatment's time, the runner does that with the `wait` and `duration` of the spec, so the treatment works in both stages. The orchestrator methods that change a workload, such as `scale`, `set_image` or `set_resources`, return right after the change. A treatment that needs the change in place calls `self.orchestrator.wait_for_rollout(workload, reason)` after it, as the built-in ones do.
 
 ```python
 from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import PodSelectorParams
 
 
-class RestartParams(PodSelectorParams):
-    reason: str = "baseline"
+class PauseParams(PodSelectorParams):
+    pass
 
 
-class RestartTreatment(Treatment[RestartParams]):
-    action = "restart"
-    Params = RestartParams
+class PauseTreatment(Treatment[PauseParams]):
+    """Scale a deployment to 0 and back"""
+
+    action = "pause"
+    Params = PauseParams
 
     def inject(self) -> None:
-        self.orchestrator.restart(self.params.workload)
+        workload = self.params.workload
+        self.replicas_before = self.orchestrator.get_replicas(workload)
+        self.orchestrator.scale(workload, 0)
+        self.orchestrator.wait_for_rollout(workload, "pausing it")
 
     def clean(self) -> None:
-        pass
+        self.orchestrator.scale(self.params.workload, self.replicas_before)
+        self.orchestrator.wait_for_rollout(self.params.workload, "resuming it")
 
     def preconditions(self) -> bool:
         return True
@@ -397,10 +461,14 @@ class RevisionHistoryTreatment(KubernetesTreatment[RevisionParams]):
         ...
 ```
 
+### Steps and records of own treatments
+
+A treatment can change the SUE more than once. `steps()` returns `TreatmentStep`s from `oxn/models/treatment.py`, each with an `offset` in seconds after the injection and a `target`. The runner calls `apply_step(step)` at each offset in the load stage, and `oxn` rejects such a treatment in the setup stage or with a `duration` shorter than its last step before the deploy. `steps()` should depend on the params alone, so that every run of a spec applies the same steps. `records()` returns a dataframe with a `timestamp` column in seconds, which the engine writes to the store under `treatment_<name>`.
+
 ## Results
 
 - **Report:** `reports/report_<timestamp>.yaml` holds, for each run, how every treatment and response interact, including the statistical test results, along with the load generation statistics. For a variant of a matrix, the run also lists its `variant` id and its `factors`, the level of every axis, for example `{sampling: 10.0, storage: elasticsearch}`. `oxn` writes the report after every run, so an interrupted series keeps the finished runs.
-- **Response data:** `store.h5` in the working directory holds the recorded data as dataframes, under `<experiment key>/<run id>/<response>`. The experiment key is the spec path as given to `oxn`, followed by the variant id in brackets for a spec with a matrix: `experiments/x.yml[sampling=10.0,storage=memory]`. Each dataframe carries the spec, variant, factors and run id in `store.get_storer(key).attrs.metadata`, so the evaluation can group runs by factor instead of by file name.
+- **Response data:** `store.h5` in the working directory holds the recorded data as dataframes, under `<experiment key>/<run id>/<response>`. The experiment key is the spec path as given to `oxn`, followed by the variant id in brackets for a spec with a matrix: `experiments/x.yml[sampling=10.0,storage=memory]`. Each dataframe carries the spec, variant, factors and run id in `store.get_storer(key).attrs.metadata`, so the evaluation can group runs by factor instead of by file name. Treatments that record what they did, such as `carbon_autoscale`, are stored next to the responses under `<experiment key>/<run id>/treatment_<name>`.
 - **Experiment hash:** the first eight hex digits of the SHA-256 of the experiment key. All runs of one spec, or of one variant, share it.
 
 Both are ignored by git.

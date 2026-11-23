@@ -183,6 +183,7 @@ class DeploymentResourcesTreatment(Treatment[DeploymentResourcesParams]):
         self.resources_before = before
         try:
             self.orchestrator.set_resources(workload, resources, container)
+            self.orchestrator.wait_for_rollout(workload, "changing the resources")
         except OxnException as e:
             self.messages.append(str(e.message))
             return
@@ -200,6 +201,7 @@ class DeploymentResourcesTreatment(Treatment[DeploymentResourcesParams]):
         workload = self.params.workload
         try:
             self.orchestrator.set_resources(workload, self.resources_before, self.params.container)
+            self.orchestrator.wait_for_rollout(workload, "changing the resources back")
         except OxnException as e:
             self.messages.append(str(e.message))
             return

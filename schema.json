@@ -45,6 +45,77 @@
   ],
   "additionalProperties": false,
   "$defs": {
+    "BandSettings": {
+      "additionalProperties": false,
+      "description": "What a target runs with in a band: its replicas, and the requests and limits of its container",
+      "properties": {
+        "replicas": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The replicas, by default the ones before the treatment",
+              "title": "Replicas"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Replicas",
+          "description": "The replicas, by default the ones before the treatment"
+        },
+        "requests": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResourceQuantities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The requests. Resources left out keep their request from before the treatment"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The requests. Resources left out keep their request from before the treatment"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResourceQuantities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The limits. Resources left out keep their limit from before the treatment"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The limits. Resources left out keep their limit from before the treatment"
+        }
+      },
+      "title": "BandSettings",
+      "type": "object"
+    },
     "Capabilities": {
       "additionalProperties": false,
       "description": "Linux capabilities of a Kubernetes security context",
@@ -99,6 +170,374 @@
         "add"
       ],
       "title": "Capabilities",
+      "type": "object"
+    },
+    "CarbonAutoscaleParams": {
+      "additionalProperties": false,
+      "description": "Params of carbon_autoscale",
+      "properties": {
+        "namespace": {
+          "anyOf": [
+            {
+              "description": "The namespace of the targets",
+              "title": "Namespace",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Namespace",
+          "description": "The namespace of the targets"
+        },
+        "label_selector": {
+          "anyOf": [
+            {
+              "description": "The label key that selects the targets, for example app.kubernetes.io/name",
+              "title": "Label Selector",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Label Selector",
+          "description": "The label key that selects the targets, for example app.kubernetes.io/name"
+        },
+        "targets": {
+          "anyOf": [
+            {
+              "description": "The deployments to scale, each by the value of the label",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ScalingTarget"
+                  },
+                  {
+                    "$ref": "#/$defs/Placeholder"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "Targets",
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Targets",
+          "description": "The deployments to scale, each by the value of the label"
+        },
+        "intensity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CarbonIntensityCurve",
+              "description": "The carbon intensity curve and the window of it to replay"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The carbon intensity curve and the window of it to replay"
+        },
+        "replay_over": {
+          "anyOf": [
+            {
+              "description": "The real time the window is replayed over. A window of 24h replayed over 24m runs 60 times faster",
+              "examples": [
+                "90s",
+                "1m30s"
+              ],
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Replay Over",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Replay Over",
+          "description": "The real time the window is replayed over. A window of 24h replayed over 24m runs 60 times faster"
+        },
+        "evaluate_every": {
+          "anyOf": [
+            {
+              "description": "The real time between two evaluations of the policy, the first one right at the injection",
+              "examples": [
+                "90s",
+                "1m30s"
+              ],
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Evaluate Every",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Evaluate Every",
+          "description": "The real time between two evaluations of the policy, the first one right at the injection"
+        },
+        "min_hold": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "examples": [
+                    "90s",
+                    "1m30s"
+                  ],
+                  "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The real time a band stays in place at least before the next change, by default none",
+              "title": "Min Hold"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Min Hold",
+          "description": "The real time a band stays in place at least before the next change, by default none"
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "description": "The bands, ordered by below. The first band whose below is above the intensity applies to every target",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ScalingBand"
+                  },
+                  {
+                    "$ref": "#/$defs/Placeholder"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "Policy",
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Policy",
+          "description": "The bands, ordered by below. The first band whose below is above the intensity applies to every target"
+        }
+      },
+      "required": [
+        "namespace",
+        "label_selector",
+        "targets",
+        "intensity",
+        "replay_over",
+        "evaluate_every",
+        "policy"
+      ],
+      "title": "CarbonAutoscaleParams",
+      "type": "object"
+    },
+    "CarbonIntensityCurve": {
+      "additionalProperties": false,
+      "description": "The carbon intensity of the grid over time, inline or from a CSV file, and the window of it to replay",
+      "properties": {
+        "points": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "prefixItems": [
+                          {
+                            "examples": [
+                              "6h",
+                              "2024-06-12T00:00:00Z"
+                            ],
+                            "type": "string"
+                          },
+                          {
+                            "type": "number"
+                          }
+                        ],
+                        "type": "array"
+                      },
+                      {
+                        "$ref": "#/$defs/Placeholder"
+                      }
+                    ]
+                  },
+                  "minItems": 2,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "[time, gCO2/kWh] pairs, ordered by time, with times as offsets like 6h or as dates and times",
+              "title": "Points"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Points",
+          "description": "[time, gCO2/kWh] pairs, ordered by time, with times as offsets like 6h or as dates and times"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "A CSV file with a header row and one row per time, relative to the spec, for example an Electricity Maps\nexport",
+              "title": "File"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "File",
+          "description": "A CSV file with a header row and one row per time, relative to the spec, for example an Electricity Maps\nexport"
+        },
+        "time_column": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The column of the file with the times, by default the first one",
+              "title": "Time Column"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Time Column",
+          "description": "The column of the file with the times, by default the first one"
+        },
+        "value_column": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The column of the file with the intensities in gCO2/kWh, by default the second one",
+              "title": "Value Column"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Value Column",
+          "description": "The column of the file with the intensities in gCO2/kWh, by default the second one"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "examples": [
+                    "6h",
+                    "2024-06-12T00:00:00Z"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Where the replayed window starts, as an offset or a date and time like the times. By default the first time",
+              "title": "Start"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Start",
+          "description": "Where the replayed window starts, as an offset or a date and time like the times. By default the first time"
+        },
+        "length": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "examples": [
+                    "90s",
+                    "1m30s"
+                  ],
+                  "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How much of the trace the window covers, in trace time. By default until the last time",
+              "title": "Length"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Length",
+          "description": "How much of the trace the window covers, in trace time. By default until the last time"
+        },
+        "interpolation": {
+          "anyOf": [
+            {
+              "default": "step",
+              "description": "step: each value holds until the next time, as for hourly averages. linear: values in between are\ninterpolated",
+              "enum": [
+                "step",
+                "linear"
+              ],
+              "title": "Interpolation",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Interpolation",
+          "description": "step: each value holds until the next time, as for hourly averages. linear: values in between are\ninterpolated"
+        }
+      },
+      "title": "CarbonIntensityCurve",
       "type": "object"
     },
     "DelayParams": {
@@ -2080,6 +2519,226 @@
       "title": "ResourceQuantities",
       "type": "object"
     },
+    "ScalingBand": {
+      "additionalProperties": false,
+      "description": "A band of carbon intensities and what every target runs with while the intensity is in it",
+      "properties": {
+        "replicas": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The replicas, by default the ones before the treatment",
+              "title": "Replicas"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Replicas",
+          "description": "The replicas, by default the ones before the treatment"
+        },
+        "requests": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResourceQuantities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The requests. Resources left out keep their request from before the treatment"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The requests. Resources left out keep their request from before the treatment"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResourceQuantities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The limits. Resources left out keep their limit from before the treatment"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The limits. Resources left out keep their limit from before the treatment"
+        },
+        "below": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The band holds intensities below this, in gCO2/kWh. The last band has none and holds all others",
+              "title": "Below"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Below",
+          "description": "The band holds intensities below this, in gCO2/kWh. The last band has none and holds all others"
+        }
+      },
+      "title": "ScalingBand",
+      "type": "object"
+    },
+    "ScalingTarget": {
+      "additionalProperties": false,
+      "description": "A deployment the treatment scales",
+      "properties": {
+        "label": {
+          "anyOf": [
+            {
+              "description": "The value of the label, for example recommendation",
+              "minLength": 1,
+              "title": "Label",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Label",
+          "description": "The value of the label, for example recommendation"
+        },
+        "namespace": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "By default the namespace of the treatment",
+              "title": "Namespace"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Namespace",
+          "description": "By default the namespace of the treatment"
+        },
+        "label_selector": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "By default the label_selector of the treatment",
+              "title": "Label Selector"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Label Selector",
+          "description": "By default the label_selector of the treatment"
+        },
+        "container": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The container whose resources change, by default the first container of the pod template",
+              "title": "Container"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Container",
+          "description": "The container whose resources change, by default the first container of the pod template"
+        },
+        "overrides": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/BandSettings"
+                      },
+                      {
+                        "$ref": "#/$defs/Placeholder"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "One entry per band of the policy, in its order, with what this target runs with instead. {} keeps the band",
+              "title": "Overrides"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Overrides",
+          "description": "One entry per band of the policy, in its order, with what this target runs with instead. {} keeps the band"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "title": "ScalingTarget",
+      "type": "object"
+    },
     "SecurityContextParams": {
       "additionalProperties": false,
       "description": "Params of security_context_kubernetes",
@@ -2418,7 +3077,8 @@
                 "scale_deployment",
                 "deployment_image",
                 "deployment_resources",
-                "security_context_kubernetes"
+                "security_context_kubernetes",
+                "carbon_autoscale"
               ],
               "description": "The treatment to run, see the params for each action"
             },
@@ -2774,6 +3434,26 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/SecurityContextParams"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "carbon_autoscale"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "description": "Scale deployments and change their resources along a carbon intensity curve, by the bands of a policy",
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/CarbonAutoscaleParams"
               }
             }
           }

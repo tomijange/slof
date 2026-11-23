@@ -28,6 +28,7 @@ from oxn.treatments.telemetry import (
     PrometheusIntervalTreatment,
 )
 from oxn.treatments.workload import (
+    CarbonAutoscaleTreatment,
     DeploymentImageTreatment,
     DeploymentResourcesTreatment,
     DeploymentScaleTreatment,
@@ -50,6 +51,7 @@ BUILTIN_TREATMENTS: List[type[Treatment]] = [
     DeploymentImageTreatment,
     DeploymentResourcesTreatment,
     KubernetesApplySecurityContextTreatment,
+    CarbonAutoscaleTreatment,
 ]
 """The treatments every registry starts with"""
 

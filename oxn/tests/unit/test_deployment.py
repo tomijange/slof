@@ -3,6 +3,7 @@ import os
 import unittest
 from unittest import mock
 
+import pandas as pd
 import pydantic
 from kubernetes import client
 from kubernetes.client.exceptions import ApiException
@@ -389,6 +390,28 @@ class EngineMissingResponseTest(unittest.TestCase):
             engine.run(runs=1, orchestration_timeout=1)
         self.assertEqual([c.kwargs["response_key"] for c in write_dataframe.call_args_list], ["captured"])
         self.assertEqual([c.kwargs["response"] for c in engine.reporter.gather_interaction.call_args_list], [captured])
+
+    def test_the_records_of_treatments_are_stored_next_to_the_responses(self):
+        recording = mock.MagicMock()
+        recording.name = "carbon"
+        recording.records.return_value = pd.DataFrame({"timestamp": [1.0], "replicas": [2]})
+        silent = mock.MagicMock()
+        silent.records.return_value = None
+        runner = mock.MagicMock()
+        runner.treatments = {"carbon": recording, "empty": silent}
+        runner.observer.variables.return_value = {}
+        engine = Engine(configuration_path="spec.yml", report_path="reports/")
+        engine.variants = single_variant()
+        engine.reporter = mock.MagicMock()
+        with (
+            mock.patch("oxn.core.engine.KubernetesOrchestrator"),
+            mock.patch("oxn.core.engine.LocustKubernetesLoadgenerator"),
+            mock.patch("oxn.core.engine.ExperimentRunner", return_value=runner),
+            mock.patch("oxn.core.engine.write_dataframe") as write_dataframe,
+        ):
+            engine.run(runs=1, orchestration_timeout=1)
+        self.assertEqual([c.kwargs["response_key"] for c in write_dataframe.call_args_list], ["treatment_carbon"])
+        self.assertIs(write_dataframe.call_args.kwargs["dataframe"], recording.records.return_value)
 
 
 class EnginePhaseTest(unittest.TestCase):

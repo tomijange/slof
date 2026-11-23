@@ -70,6 +70,10 @@ A limit can also come from the chart, which the spec check does not see. `inject
 
 ## Orchestrator methods
 
+```{note}
+Since [change 32](32-carbon-autoscale.md#treatments-wait-for-their-changes), `set_resources` returns right after the patch, and `deployment_resources` waits with `wait_for_rollout`.
+```
+
 **Now documented in:** [Architecture](../architecture.md#orchestrators)
 
 `ContainerResources` in `oxn/models/workload.py` holds the `requests` and `limits` of a container, by resource name. The `Orchestrator` interface gets two workload methods:

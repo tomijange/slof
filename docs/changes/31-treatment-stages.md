@@ -90,6 +90,10 @@ A spec entry without `params` now gets the params model of its action as well. B
 
 ## Scaling and killing in the load stage
 
+```{note}
+Since [change 32](32-carbon-autoscale.md#treatments-wait-for-their-changes), `scale` returns right after the patch, and `scale_deployment` waits with `wait_for_rollout`. `kubernetes_kill` waits for the replaced pods on clean.
+```
+
 **Now documented in:** [Experiments](../experiments.md#when-treatments-run), [Architecture](../architecture.md#orchestrators)
 
 Two treatments assumed they run before the load. With the stage in the spec, they also run in a sequence, so they now behave the same in both stages:

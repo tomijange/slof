@@ -1,9 +1,9 @@
 """Change the OpenTelemetry metrics export interval of a service"""
 
 import logging
-import time
 from typing import Optional
 
+from oxn.common.errors import OxnException
 from oxn.common.utils import time_string_to_seconds, to_milliseconds
 from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import PodSelectorParams, TimeString
@@ -59,14 +59,10 @@ class MetricsExportIntervalTreatment(Treatment[MetricsExportIntervalParams]):
             return
 
         logger.info(f"{self.env_name} set to {interval_ms}ms for the workload with {workload}")
-
-        time.sleep(3)
-
-        for _ in range(0, 10):
-            if self.orchestrator.is_ready(workload):
-                break
-            logger.info(f"Waiting for the workload with {workload} to be ready")
-            time.sleep(2)
+        try:
+            self.orchestrator.wait_for_rollout(workload, f"setting {self.env_name} to {interval_ms}ms")
+        except OxnException as e:
+            self.messages.append(str(e.message))
 
     def clean(self) -> None:
         if self.init_env_value is None:

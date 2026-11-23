@@ -64,7 +64,7 @@ Do not run experiments (`oxn <spec>`), `oxn setup`, `oxn deploy` or `oxn teardow
 - `oxn/__init__.py` patches the standard library with gevent and must stay first.
 - Specs are parsed into pydantic models (`oxn/models/experiment_spec.py`). Validate new spec fields and treatment params in the model, so a bad spec fails before anything is deployed.
 - A treatment lives in the package of what it changes (`oxn/treatments/fault/`, `workload/` or `telemetry/`), subclasses `Treatment`, declares `action` and a `Params` model, and goes through the `Orchestrator` interface in `oxn/models/orchestrator.py`. Subclass `KubernetesTreatment` only when it really needs Kubernetes objects.
-- `inject` applies a change and returns, `clean` reverts it. A treatment does not sleep or decide when it runs: `stage`, `wait` and `duration` in the spec do, and the runner applies them.
+- `inject` applies a change and returns, `clean` reverts it. A treatment does not sleep or decide when it runs: `stage`, `wait` and `duration` in the spec do, and the runner applies them. Orchestrator methods that change a workload return right away; a treatment that needs the change in place calls `wait_for_rollout` itself, do not add waiting to the orchestrator. A treatment that changes the SUE several times returns them from `steps()`, planned from its params alone so runs stay reproducible, and the runner calls `apply_step`.
 - Raise `OxnException` subclasses from `oxn/common/errors.py` with a readable message. Do not use `assert` for runtime checks.
 - Use module loggers (`logging.getLogger(__name__)`), not the root logger.
 - Paths in a spec resolve against the spec's folder.

@@ -44,6 +44,7 @@ class DeploymentImageTreatment(Treatment[DeploymentImageParams]):
         try:
             self.image_before = self.orchestrator.get_image(workload, self.params.container)
             self.orchestrator.set_image(workload, image, self.params.container)
+            self.orchestrator.wait_for_rollout(workload, f"changing the image to {image}")
         except OxnException as e:
             self.messages.append(str(e.message))
             return
@@ -58,6 +59,7 @@ class DeploymentImageTreatment(Treatment[DeploymentImageParams]):
         workload = self.params.workload
         try:
             self.orchestrator.set_image(workload, self.image_before, self.params.container)
+            self.orchestrator.wait_for_rollout(workload, f"changing the image back to {self.image_before}")
         except OxnException as e:
             self.messages.append(str(e.message))
             return

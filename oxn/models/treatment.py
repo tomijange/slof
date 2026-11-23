@@ -8,10 +8,12 @@ Connection: Base class of the treatment implementations in oxn/treatments/, whic
 """
 
 import abc
+import dataclasses
 import logging
 import uuid
-from typing import Any, ClassVar, Generic, List, Mapping, TypeVar, cast
+from typing import Any, ClassVar, Generic, List, Mapping, Optional, TypeVar, cast
 
+import pandas as pd
 import pydantic
 
 from oxn.common.errors import OxnException
@@ -22,6 +24,18 @@ from oxn.models.treatment_params import TreatmentParams
 logger = logging.getLogger(__name__)
 
 P = TypeVar("P", bound=TreatmentParams)
+
+
+@dataclasses.dataclass(frozen=True)
+class TreatmentStep:
+    """A change a treatment applies some time after its injection, see Treatment.steps"""
+
+    offset: float
+    """Seconds after the injection"""
+    target: Any
+    """What Treatment.apply_step applies, defined by the treatment"""
+    description: str = ""
+    """What the step does, for the log"""
 
 
 class Treatment(abc.ABC, Generic[P]):
@@ -139,6 +153,27 @@ class Treatment(abc.ABC, Generic[P]):
         :return:
         """
         logger.info(f"Cleaning treatment {self.name}")
+
+    def steps(self) -> List[TreatmentStep]:
+        """
+        Changes to apply after inject, ordered by their offset. None by default
+
+        The runner applies them in the load stage, each at its offset after the injection, and only cleans the
+        treatment after the last one. They come from the params alone, so the same spec gives the same steps.
+        """
+        return []
+
+    def apply_step(self, step: TreatmentStep) -> None:
+        """Apply one of the steps and return when it is in place"""
+
+    def records(self) -> Optional[pd.DataFrame]:
+        """
+        What the treatment recorded during the run, None by default
+
+        The engine writes it to the store next to the responses, under treatment_<name>. Like a metric response, it
+        has a timestamp column in seconds and is indexed by that time.
+        """
+        return None
 
     def _validate_orchestrator(self) -> bool:
         """

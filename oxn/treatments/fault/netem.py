@@ -33,6 +33,7 @@ class NetemTreatment(Treatment[N], abc.ABC):
         workload = self.params.workload
         try:
             self.orchestrator.prepare_network_faults(workload)
+            self.orchestrator.wait_for_rollout(workload, "preparing it for network faults")
         except Exception as e:
             self.messages.append(f"Failed to prepare the workload with {workload} for network faults: {e}")
             return False

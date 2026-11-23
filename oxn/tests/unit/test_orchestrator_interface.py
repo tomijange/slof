@@ -16,7 +16,13 @@ from oxn.tests.unit.spec_mocks import kubernetes_experiment
 from oxn.treatments.empty import EmptyKubernetesTreatment
 from oxn.treatments.fault import KillTreatment, NetworkDelayTreatment
 from oxn.treatments.registry import TreatmentRegistry
-from oxn.treatments.workload import DeploymentImageTreatment, DeploymentResourcesTreatment, DeploymentScaleTreatment
+from oxn.treatments.telemetry import MetricsExportIntervalTreatment
+from oxn.treatments.workload import (
+    DeploymentImageTreatment,
+    DeploymentResourcesTreatment,
+    DeploymentScaleTreatment,
+    KubernetesApplySecurityContextTreatment,
+)
 
 SELECTOR = {"namespace": "sue", "label_selector": "app.kubernetes.io/name", "label": "ad"}
 WORKLOAD = WorkloadSelector(namespace="sue", label_selector="app.kubernetes.io/name", label="ad")
@@ -223,6 +229,71 @@ class TreatmentOrchestratorTest(unittest.TestCase):
         self.assertEqual(treatment.messages, ["no deployment"])
 
 
+class ExplicitWaitTest(unittest.TestCase):
+    """Orchestrator methods return right after a change, each treatment waits for it with wait_for_rollout"""
+
+    CHANGES = ("scale", "set_image", "set_resources", "set_environment_variable", "prepare_network_faults")
+
+    def _calls(self, orchestrator: mock.Mock) -> List[str]:
+        return [
+            "wait" if call[0] == "wait_for_rollout" else call[0]
+            for call in orchestrator.mock_calls
+            if call[0] in self.CHANGES + ("wait_for_rollout", "apply_security_context_to_deployment", "kill_instance")
+        ]
+
+    def test_workload_treatments_wait_after_each_change(self):
+        cases = [
+            (DeploymentScaleTreatment, {**SELECTOR, "scale_to": 3}, ["scale", "wait", "scale", "wait"]),
+            (DeploymentImageTreatment, {**SELECTOR, "image": "ad:2"}, ["set_image", "wait", "set_image", "wait"]),
+            (
+                DeploymentResourcesTreatment,
+                {**SELECTOR, "limits": {"cpu": "1"}},
+                ["set_resources", "wait", "set_resources", "wait"],
+            ),
+            (MetricsExportIntervalTreatment, {**SELECTOR, "interval": "1s"}, ["set_environment_variable", "wait"]),
+        ]
+        for treatment_class, params, expected in cases:
+            orchestrator = generic_orchestrator()
+            orchestrator.get_resources.return_value = ContainerResources()
+            treatment = treatment_class(params=params, name="t", orchestrator=orchestrator)
+            treatment.inject()
+            treatment.clean()
+            with self.subTest(treatment=treatment_class.action):
+                self.assertEqual(self._calls(orchestrator), expected)
+                self.assertEqual(treatment.messages, [])
+
+    def test_network_treatments_wait_for_the_sidecar(self):
+        orchestrator = generic_orchestrator()
+        params = {**SELECTOR, "interface": "eth0", "delay_time": "90ms"}
+        treatment = NetworkDelayTreatment(params=params, name="delay", orchestrator=orchestrator)
+        self.assertTrue(treatment.preconditions())
+        self.assertEqual(self._calls(orchestrator), ["prepare_network_faults", "wait"])
+
+    def test_kill_waits_for_the_replaced_instances_on_clean(self):
+        orchestrator = generic_orchestrator()
+        orchestrator.get_instances.return_value = [running("ad-0")]
+        treatment = KillTreatment(params={**SELECTOR, "amount_to_kill": 1}, name="k", orchestrator=orchestrator)
+        treatment.inject()
+        self.assertEqual(self._calls(orchestrator), ["kill_instance"])
+        treatment.clean()
+        self.assertEqual(self._calls(orchestrator), ["kill_instance", "wait"])
+
+    def test_the_security_context_waits_for_its_rollout(self):
+        orchestrator = mock.Mock(spec=KubernetesOrchestrator)
+        orchestrator.apply_security_context_to_deployment.return_value = (200, None)
+        params = {**SELECTOR, "capabilities": {"add": ["NET_ADMIN"]}}
+        treatment = KubernetesApplySecurityContextTreatment(params=params, name="s", orchestrator=orchestrator)
+        treatment.inject()
+        self.assertEqual(self._calls(orchestrator), ["apply_security_context_to_deployment", "wait"])
+
+    def test_a_rollout_that_does_not_finish_becomes_a_message(self):
+        orchestrator = generic_orchestrator()
+        orchestrator.wait_for_rollout.side_effect = OrchestratorException(message="Deployment ad did not roll out")
+        treatment = DeploymentImageTreatment(params={**SELECTOR, "image": "ad:2"}, name="t", orchestrator=orchestrator)
+        treatment.inject()
+        self.assertEqual(treatment.messages, ["Deployment ad did not roll out"])
+
+
 class KubernetesOrchestratorTest(unittest.TestCase):
     def setUp(self) -> None:
         self.orchestrator = KubernetesOrchestrator.__new__(KubernetesOrchestrator)
@@ -239,17 +310,16 @@ class KubernetesOrchestratorTest(unittest.TestCase):
         self.apps.list_namespaced_deployment.return_value = client.V1DeploymentList(items=[found])
         return found
 
-    @mock.patch.object(KubernetesOrchestrator, "_wait_until_deployment_ready")
-    def test_the_sidecar_is_added_once(self, wait):
+    @mock.patch.object(KubernetesOrchestrator, "_wait_until_rollout_done")
+    def test_the_sidecar_is_added_once_without_waiting(self, wait):
         found = self._deployment("ad")
         self.orchestrator.prepare_network_faults(WORKLOAD)
         self.assertEqual([c.name for c in containers(found)], ["ad", SIDECAR_CONTAINER_NAME])
-        wait.assert_called_once()
 
         self._deployment("ad", SIDECAR_CONTAINER_NAME)
         self.orchestrator.prepare_network_faults(WORKLOAD)
         self.assertEqual(self.apps.patch_namespaced_deployment.call_count, 1)
-        wait.assert_called_once()
+        wait.assert_not_called()
 
     def test_pods_are_instances(self):
         self.core.list_namespaced_pod.return_value = client.V1PodList(
@@ -286,16 +356,21 @@ class KubernetesOrchestratorTest(unittest.TestCase):
             self.orchestrator.get_image(WORKLOAD, "other")
 
     @mock.patch.object(KubernetesOrchestrator, "_wait_until_rollout_done")
-    def test_scaling_waits_until_the_replicas_are_available(self, wait):
+    def test_changes_return_right_away_and_wait_for_rollout_waits(self, wait):
         found = self._deployment("ad")
         self.orchestrator.scale(WORKLOAD, 3)
         self.apps.patch_namespaced_deployment_scale.assert_called_once_with(
             name="ad", namespace="sue", body={"spec": {"replicas": 3}}
         )
-        wait.assert_called_once_with(found, "scaling to 3 replicas")
+        self.orchestrator.set_resources(WORKLOAD, ContainerResources(limits={"cpu": "1"}))
+        self.orchestrator.set_image(WORKLOAD, "ad:2")
+        self.assertEqual(self.apps.patch_namespaced_deployment.call_count, 2)
+        wait.assert_not_called()
+        self.orchestrator.wait_for_rollout(WORKLOAD, "scaling the shop")
+        wait.assert_called_once_with(found, "scaling the shop")
 
     @mock.patch.object(KubernetesOrchestrator, "_wait_until_rollout_done")
-    def test_setting_an_image_patches_only_that_container_and_waits_for_the_rollout(self, wait):
+    def test_setting_an_image_patches_only_that_container(self, wait):
         self._deployment("ad", SIDECAR_CONTAINER_NAME)
         self.orchestrator.set_image(WORKLOAD, "ad:2")
         self.apps.patch_namespaced_deployment.assert_called_once_with(
@@ -303,7 +378,7 @@ class KubernetesOrchestratorTest(unittest.TestCase):
             namespace="sue",
             body={"spec": {"template": {"spec": {"containers": [{"name": "ad", "image": "ad:2"}]}}}},
         )
-        wait.assert_called_once()
+        wait.assert_not_called()
 
     def test_resources_are_read_from_the_main_container_or_a_named_one(self):
         found = self._deployment("ad", SIDECAR_CONTAINER_NAME)
@@ -318,7 +393,7 @@ class KubernetesOrchestratorTest(unittest.TestCase):
             self.orchestrator.get_resources(WORKLOAD, "other")
 
     @mock.patch.object(KubernetesOrchestrator, "_wait_until_rollout_done")
-    def test_setting_resources_removes_the_ones_left_out_and_waits_for_the_rollout(self, wait):
+    def test_setting_resources_removes_the_ones_left_out(self, wait):
         found = self._deployment("ad", SIDECAR_CONTAINER_NAME)
         containers(found)[0].resources = client.V1ResourceRequirements(
             requests={"cpu": "100m", "memory": "128Mi"}, limits={"memory": "256Mi"}
@@ -330,7 +405,7 @@ class KubernetesOrchestratorTest(unittest.TestCase):
             namespace="sue",
             body={"spec": {"template": {"spec": {"containers": [{"name": "ad", "resources": resources}]}}}},
         )
-        wait.assert_called_once()
+        wait.assert_not_called()
 
     @mock.patch.object(KubernetesOrchestrator, "_wait_until_rollout_done")
     def test_setting_no_resources_on_a_container_without_any_changes_nothing(self, wait):

@@ -36,6 +36,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 29-locust-image
 30-deployment-resources-treatment
 31-treatment-stages
+32-carbon-autoscale
 ```
 
 ## In order
@@ -73,6 +74,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 29 | [Locust image of the spec](29-locust-image.md) | `loadgen.image` names the image of the in-cluster Locust, for example one with Playwright and a browser. `oxn` compiles the locust files of an in-cluster run instead of importing them |
 | 30 | [Deployment resources treatment](30-deployment-resources-treatment.md) | `deployment_resources` changes the CPU and memory requests and limits of a container of a deployment before the load and changes them back. Quantities and requests within limits are checked while the spec is parsed. The `Orchestrator` interface gets `get_resources` and `set_resources` |
 | 31 | [Treatment stages and packages](31-treatment-stages.md) | The spec says when a treatment runs, with `stage`, `wait` and `duration` per entry, and any treatment runs in either stage. The runner owns all timing and cleans the last treatment first. `duration` moves out of `params`. `scale_deployment` waits for its replicas, `kubernetes_kill` picks its pods on inject. No `--randomize`. No `RuntimeTreatment` and `CompileTimeTreatment`. Packages `fault/`, `workload/` and `telemetry/` |
+| 32 | [Carbon-aware scaling treatment](32-carbon-autoscale.md) | `carbon_autoscale` replays a fixed carbon intensity curve and sets the replicas, requests and limits of several deployments at once by shared bands with overrides per deployment, the same in every run. Treatments can apply timed steps and store records under `treatment_<name>`. Orchestrator methods that change a workload return right away, and every treatment waits with `wait_for_rollout` |
 
 ## GOXN and now
 
@@ -91,6 +93,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Resources of the SUE | The requests and limits the charts set | `deployment_resources` changes the CPU and memory requests and limits of a container | [30](30-deployment-resources-treatment.md#the-treatment) | [Experiments](../experiments.md#parameters) |
 | Run order on Kubernetes | Compile-time treatments, then deploy | Deploy, then setup treatments | [3](03-deployment-section.md#changed-run-order-on-kubernetes), [31](31-treatment-stages.md#the-runner-owns-the-timing) | [Architecture](../architecture.md#one-experiment-run) |
 | Treatment timing | Fixed by the class with `is_runtime()`. Runtime treatments one after another, each sleeping for its `duration` param | `stage`, `wait` and `duration` per spec entry, applied by the runner. Any treatment in either stage, sequences and stacked treatments, cleaned last one first | [31](31-treatment-stages.md#stage-wait-and-duration) | [Experiments](../experiments.md#when-treatments-run) |
+| Carbon-aware scaling | Not possible | `carbon_autoscale` replays a fixed intensity curve and scales the services of the application by shared bands with overrides, open loop, with its records in the store | [32](32-carbon-autoscale.md#the-treatment) | [Experiments](../experiments.md#carbon-aware-scaling) |
 | Cluster access | Direct HTTP to pod and cluster IPs, `oxn` inside the cluster network | Kubernetes API server proxy | [4](04-api-server-proxy.md#the-cluster-proxy) | [Deployments](../deployments.md#reaching-the-cluster-network) |
 | Cluster setup | `setup/*.sh` and README commands | `oxn setup`, no `setup/` folder | [5](05-oxn-setup.md#the-command), [14](14-remove-setup-scripts.md#setup-scripts) | [Getting started](../getting-started.md#prepare-the-cluster) |
 | Treatments | Kubernetes and Docker-only treatments, `is_runtime()` per class, `treatment_keys`, Kubernetes objects in every Kubernetes treatment | No Docker-only treatments, one `Treatment` base class, packages by what a treatment changes, `TreatmentRegistry`. All but two use only the `Orchestrator` interface | [12](12-remove-docker-compose.md#treatments), [16](16-refactorings.md#treatment-modules), [19](19-treatment-params.md#treatment-registry), [20](20-orchestrator-interface.md#treatments), [31](31-treatment-stages.md#packages-by-what-a-treatment-changes) | [Experiments](../experiments.md#treatments) |
@@ -127,11 +130,12 @@ What the changes so far leave open:
 | `oxn` does not remove the dashboards of `--dashboard`, and trace responses are not plotted. | [24](24-live-dashboard.md#known-limitations) |
 | A spec cannot set the share of users per locust file, and the Locust metrics only exist in the cluster. | [25](25-in-cluster-locust.md#known-limitations) |
 | `oxn setup` still has to run from the repository root, and the experiment key depends on the spec path as given. | [26](26-spec-relative-paths.md#known-limitations) |
-| The rollout timeout of `deployment_image` and `deployment_resources` is fixed, and other restarts still only warn when a deployment is not ready. | [27](27-deployment-image-treatment.md#known-limitations), [30](30-deployment-resources-treatment.md#known-limitations) |
+| The rollout timeout of `wait_for_rollout` is fixed at 300 seconds, and the restarts of Prometheus and the collector still only warn when they are not ready. | [27](27-deployment-image-treatment.md#known-limitations), [30](30-deployment-resources-treatment.md#known-limitations), [32](32-carbon-autoscale.md#treatments-wait-for-their-changes) |
 | Image steps rebuild on every deploy, `push` has not run against a registry, and `import` is only tested on MicroK8s. | [28](28-image-deployment-step.md#known-limitations) |
 | `oxn` does not notice Locust pods that fail to start, the pods have no resource requests or limits, and the Locust version of an image of the spec is not checked. | [29](29-locust-image.md#known-limitations) |
 | `deployment_resources` only sets CPU and memory of one container, and requests no node has room for are only noticed when the rollout times out. | [30](30-deployment-resources-treatment.md#known-limitations) |
 | Timed load treatments cannot overlap, the rollout timeout of `scale_deployment` is fixed, `kubernetes_kill` does not wait for replaced pods, and an old spec without `stage: setup` runs its former compile-time treatments during the load. | [31](31-treatment-stages.md#known-limitations) |
+| `carbon_autoscale` is open loop only, sets absolute values, holds the load stage until its last step, replaces the pods on a resource change, and `oxn plan` does not list its steps. | [32](32-carbon-autoscale.md#known-limitations) |
 
 ## Writing a change page
 

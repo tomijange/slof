@@ -284,6 +284,18 @@ class Engine:
                 else:
                     self.reporter.add_loadgen_data_kubernetes_locust(self.generator, self.runner)
                 logger.debug("Added load generation data")
+        for treatment in self.runner.treatments.values():
+            records = treatment.records()
+            if records is None or records.empty:
+                continue
+            write_dataframe(
+                dataframe=records,
+                experiment_key=self.runner.experiment_key,
+                run_key=self.runner.short_id,
+                response_key=f"treatment_{treatment.name}",
+                metadata=metadata,
+            )
+            logger.info(f"Wrote the {len(records)} records of treatment {treatment.name} to store")
         self.teardown()
 
     def _finish_dashboard(self):

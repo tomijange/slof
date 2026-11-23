@@ -32,9 +32,9 @@
 2. **Deploy.** If the spec has a `deployment` section, `deployment.py` installs the stack.
 3. **Setup treatments.** The runner injects the treatments with `stage: setup` in the order of the spec. They change the deployed SUE before the load starts, for example its sampling rate or its replicas, and often restart its pods. The orchestrator then checks that the SUE is ready, and the engine checks the preconditions of every treatment.
 4. **Load.** The engine creates a `LocustKubernetesLoadgenerator` from `locust_kubernetes.py`, which starts Locust in the cluster. With `--dashboard`, `RunDashboard` from `observability/dashboard.py` then publishes the live dashboard of the run.
-5. **Load treatments.** The runner waits for the longest left window, then runs the treatments with `stage: load` in the order of the spec. Each one waits for its `wait`, is injected, and is cleaned after its `duration`. The next one starts when the previous one is done. A treatment without a `duration` stays in place and the next one starts right away. When the last one is done, the runner cleans every treatment still in place, setup treatments included, the last one injected first. With `--dashboard`, it updates the dashboard after each load treatment starts and ends.
+5. **Load treatments.** The runner waits for the longest left window, then runs the treatments with `stage: load` in the order of the spec. Each one waits for its `wait`, is injected, and is cleaned after its `duration`. The next one starts when the previous one is done. A treatment with steps, such as `carbon_autoscale`, gets each step applied at its offset after the injection before its `duration` counts on. A treatment without a `duration` stays in place and the next one starts right away. When the last one is done, the runner cleans every treatment still in place, setup treatments included, the last one injected first. With `--dashboard`, it updates the dashboard after each load treatment starts and ends.
 6. **Observe.** `observer.py` collects the response variables from `responses.py`, which query `prometheus.py` and `jaeger.py`. With `--dashboard`, the dashboard is then pinned to the observed window.
-7. **Store and report.** `store.py` writes each response to `store.h5`, under the experiment key of the variant and with its factors as metadata, and `report.py` gathers the data for the report.
+7. **Store and report.** `store.py` writes each response to `store.h5`, under the experiment key of the variant and with its factors as metadata, and the records of treatments as `treatment_<name>` next to them. `report.py` gathers the data for the report.
 8. **Tear down.** `deployment.py` removes the stack, unless `--keep-sue` is set.
 
 After every run, the report is written to the `--report` directory.
@@ -47,7 +47,7 @@ The engine, load generators, observability clients and treatments use the SUE th
 |---|---|
 | Lifecycle | `orchestrate`, `ready`, `teardown` |
 | Addresses | `get_address_for_service`, `get_prometheus_url` and `get_jaeger_url`, external through the API server proxy or `internal=True` for the cluster DNS name, `http_session` for external urls |
-| Workloads | `get_instances`, `kill_instance`, `get_replicas`, `scale`, `restart`, `is_ready`, `get_environment_variable`, `set_environment_variable`, `get_image`, `set_image`, `get_resources`, `set_resources` |
+| Workloads | `get_instances`, `kill_instance`, `get_replicas`, `scale`, `restart`, `is_ready`, `get_environment_variable`, `set_environment_variable`, `get_image`, `set_image`, `get_resources`, `set_resources`, `wait_for_rollout`. The methods that change a workload return right after the change, and a treatment that needs it in place calls `wait_for_rollout`, so it can also change several workloads before it waits |
 | Network faults | `prepare_network_faults`, `set_network_delay`, `set_network_loss`, `set_network_corruption`, `remove_network_faults` |
 | Telemetry configuration | Get and set the global scrape values of the SUE's Prometheus and the collector's probabilistic sampler. Setting restarts the component |
 

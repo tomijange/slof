@@ -68,5 +68,11 @@ class KillTreatment(Treatment[KillParams]):
         logger.info(f"Killed {', '.join(instance.name for instance in self.killed)}")
 
     def clean(self) -> None:
-        # TODO: Wait until all instances are running again?
+        """Wait until the workload replaced the killed instances"""
         super().clean()
+        if not self.killed:
+            return
+        try:
+            self.orchestrator.wait_for_rollout(self.params.workload, f"killing {len(self.killed)} instances")
+        except OxnException as e:
+            self.messages.append(str(e.message))

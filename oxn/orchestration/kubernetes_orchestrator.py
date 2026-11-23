@@ -309,8 +309,11 @@ class KubernetesOrchestrator(Orchestrator):
                 message=f"Failed to scale the deployment with {workload} to {replicas}",
                 explanation="The API server returned an empty response",
             )
-        # a new replica count bumps the generation, so the rollout check also covers scaling up and down
-        self._wait_until_rollout_done(deployment, f"scaling to {replicas} replicas")
+        logger.info(f"Deployment with {workload} scaled to {replicas} replicas")
+
+    def wait_for_rollout(self, workload: WorkloadSelector, reason: str) -> None:
+        # a new replica count bumps the generation like a new pod template, so this also covers scaling
+        self._wait_until_rollout_done(self.get_workload_deployment(workload), reason)
 
     def restart(self, workload: WorkloadSelector) -> None:
         self.restart_pods_of_deployment(self.get_workload_deployment(workload))
@@ -376,7 +379,6 @@ class KubernetesOrchestrator(Orchestrator):
                 explanation=str(e),
             )
         logger.info(f"Image of container {container_name} of deployment {deployment_name} set to {image}")
-        self._wait_until_rollout_done(deployment, f"changing the image of {container_name} to {image}")
 
     def get_resources(self, workload: WorkloadSelector, container: Optional[str] = None) -> ContainerResources:
         resources = self._container(self.get_workload_deployment(workload), container).resources
@@ -416,7 +418,6 @@ class KubernetesOrchestrator(Orchestrator):
             f"Resources of container {found.name} of deployment {deployment_name} set to "
             f"requests {resources.requests or 'none'} and limits {resources.limits or 'none'}"
         )
-        self._wait_until_rollout_done(deployment, f"changing the resources of {found.name}")
 
     def _container(self, deployment: V1Deployment, name: Optional[str]) -> client.V1Container:
         """The container of the pod template with a name, by default the main container"""
@@ -444,9 +445,7 @@ class KubernetesOrchestrator(Orchestrator):
     # Network faults, through the steering sidecar
 
     def prepare_network_faults(self, workload: WorkloadSelector) -> None:
-        deployment = self.get_workload_deployment(workload)
-        if self.steering_controller.add_sidecar(deployment):
-            self._wait_until_deployment_ready(deployment, "adding the steering container")
+        self.steering_controller.add_sidecar(self.get_workload_deployment(workload))
 
     def set_network_delay(
         self, workload: WorkloadSelector, interface: str, delay_time: str, jitter: str, correlation: str

@@ -46,6 +46,7 @@ class DeploymentScaleTreatment(Treatment[DeploymentScaleParams]):
         try:
             self.replicas_before = self.orchestrator.get_replicas(workload)
             self.orchestrator.scale(workload, scale_to)
+            self.orchestrator.wait_for_rollout(workload, f"scaling to {scale_to} replicas")
         except OxnException as e:
             self.messages.append(str(e.message))
             return
@@ -60,6 +61,7 @@ class DeploymentScaleTreatment(Treatment[DeploymentScaleParams]):
         workload = self.params.workload
         try:
             self.orchestrator.scale(workload, self.replicas_before)
+            self.orchestrator.wait_for_rollout(workload, f"scaling back to {self.replicas_before} replicas")
         except OxnException as e:
             self.messages.append(str(e.message))
             return
