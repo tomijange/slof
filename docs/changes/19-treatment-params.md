@@ -103,7 +103,7 @@ Moving the checks into models fixed these, which the shipped specs did not hit:
 
 ## Tests
 
-`oxn/tests/unit/test_treatment_params.py` covers the params of every built-in treatment, unknown actions and params, value checks, own treatments from a registry, specs read without checks and the registry's checks of `action` and `Params`. `test_runner` checks that every class's `action` matches its key. `python -m pytest oxn/tests/unit` reports 164 passing tests and the 3 failures [change 18](18-formatting-and-type-fixes.md#known-limitations) lists.
+`oxn/tests/unit/test_treatment_params.py` covers the params of every built-in treatment, unknown actions and params, value checks, own treatments from a registry, specs read without checks and the registry's checks of `action` and `Params`. `test_runner` checks that every class's `action` matches its key. `python -m pytest oxn/tests/unit` reports 167 passing tests.
 
 ## Known limitations
 

@@ -111,7 +111,6 @@ What the changes so far leave open:
 
 | Limitation | From |
 |---|---|
-| Three unit tests from GOXN fail: two `test_command_line` checks of the timeout and one `test_kubernetes_orchestration` case. | [1](01-package-layout.md#known-limitations), [18](18-formatting-and-type-fixes.md#known-limitations) |
 | Ruff selects only a small set of rules, and `evaluation/` is not type checked. | [17](17-lint-and-format.md#known-limitations) |
 | After an error or ctrl-c, treatments are only removed with the SUE, so they stay with `--keep-sue`. | [16](16-refactorings.md#known-limitations) |
 | Treatment preconditions, such as whether the target deployment exists, are only checked after the deploy. | [19](19-treatment-params.md#known-limitations) |

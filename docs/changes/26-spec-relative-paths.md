@@ -40,7 +40,7 @@ Every spec in `experiments/` and the examples in the docs and in the docstring o
 
 ## Tests
 
-`oxn/tests/unit/test_experiment_specification.py` checks that relative paths of every field are resolved against the folder of the spec, that absolute paths stay, that a spec in the working directory keeps its paths, that paths stay as written without a folder, and that `load_variants` passes the folder of the spec file. `test_schema.py` also checks specs in the subfolders of `slof-experiments/`, if there are any: their first line names `schema.json` relative to the spec, they match the schema, and every file they reference exists inside their own folder. `python -m pytest oxn/tests/unit` reports 263 passing tests and the 3 failures [change 18](18-formatting-and-type-fixes.md#known-limitations) lists.
+`oxn/tests/unit/test_experiment_specification.py` checks that relative paths of every field are resolved against the folder of the spec, that absolute paths stay, that a spec in the working directory keeps its paths, that paths stay as written without a folder, and that `load_variants` passes the folder of the spec file. `test_schema.py` also checks specs in the subfolders of `slof-experiments/`, if there are any: their first line names `schema.json` relative to the spec, they match the schema, and every file they reference exists inside their own folder. `python -m pytest oxn/tests/unit` reports 266 passing tests.
 
 ## Known limitations
 

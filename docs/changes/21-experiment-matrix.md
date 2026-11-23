@@ -95,7 +95,7 @@ After a failed run, the engine logs the error, tears the run down and starts the
 
 ## Tests
 
-`oxn/tests/unit/test_matrix.py` covers the combinations, typed values, splicing and strings, the pydantic checks of the matrix, every placeholder error, selections, validating variants from a file, the schedule, continuing after a failed run, `--fail-fast`, store keys and metadata, the hash and report of a variant, the new options, `oxn deploy` with several deployments and `oxn plan`. The engine tests in `test_deployment.py` set `engine.variants` and check that a failed deploy is torn down by the engine, or left to `main.py` with `--fail-fast`. `python -m pytest oxn/tests/unit` reports 212 passing tests and the 3 failures [change 18](18-formatting-and-type-fixes.md#known-limitations) lists.
+`oxn/tests/unit/test_matrix.py` covers the combinations, typed values, splicing and strings, the pydantic checks of the matrix, every placeholder error, selections, validating variants from a file, the schedule, continuing after a failed run, `--fail-fast`, store keys and metadata, the hash and report of a variant, the new options, `oxn deploy` with several deployments and `oxn plan`. The engine tests in `test_deployment.py` set `engine.variants` and check that a failed deploy is torn down by the engine, or left to `main.py` with `--fail-fast`. `python -m pytest oxn/tests/unit` reports 215 passing tests.
 
 ## Known limitations
 

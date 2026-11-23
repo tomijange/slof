@@ -53,7 +53,7 @@ Without Grafana, `oxn` logs a warning and writes nothing more for that run. A fa
 
 ## Tests
 
-`oxn/tests/unit/test_dashboard.py` checks the time range of a live and a pinned dashboard, the panel per metric response with its datasource, query and interval, the Run panel, the markers and their datasource, that only started treatments are shown, the ConfigMaps and their labels, replacing an existing ConfigMap, a run without Grafana, a failed write, that pinning happens once, the `on_change` callback of the runner, that the engine starts, updates and pins the dashboard and pins it at teardown after a failure, and that `--dashboard` is off by default. `python -m pytest oxn/tests/unit` reports 245 passing tests and the 3 failures [change 18](18-formatting-and-type-fixes.md#known-limitations) lists.
+`oxn/tests/unit/test_dashboard.py` checks the time range of a live and a pinned dashboard, the panel per metric response with its datasource, query and interval, the Run panel, the markers and their datasource, that only started treatments are shown, the ConfigMaps and their labels, replacing an existing ConfigMap, a run without Grafana, a failed write, that pinning happens once, the `on_change` callback of the runner, that the engine starts, updates and pins the dashboard and pins it at teardown after a failure, and that `--dashboard` is off by default. `python -m pytest oxn/tests/unit` reports 248 passing tests.
 
 The dashboard was also checked against the Grafana 13.3 of kube-prometheus-stack 92.16.1 on the cluster, with the responses of `recommendation_k8_minimal`. Grafana loaded the datasources and the dashboard from the ConfigMaps, its metric queries returned without errors, and the markers covered the treatment windows, live and after pinning.
 

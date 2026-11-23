@@ -52,7 +52,6 @@ python -m pytest oxn/tests/unit
 ```
 
 - `make format` fixes what Ruff can. Fix yamllint findings by hand.
-- Three unit tests from GOXN fail on `main`: `test_command_line` (`test_it_accepts_timeout`, `test_it_has_default_timeout`) and `test_kubernetes_orchestration` (`test_it_checks_all_required`). Do not count them as regressions, and do not "fix" them on the side.
 - After changing the spec model in `oxn/models/` or any treatment's params, run `make schema` and commit the updated `schema.json`. `test_schema.py` fails when it is out of date, and CI does not run the tests.
 - After changing docs, run `make docs` (Sphinx with `-W`). MyST does not always warn on broken heading anchors, so check links to `#anchors` by hand.
 

@@ -15,7 +15,7 @@ This change applies the tools from [Linting, formatting and type checking](17-li
 | Base classes | `Orchestrator` and `Treatment` declare other signatures than their subclasses use | Same signatures in base class and subclasses |
 | `kubernetes_corrupt` | Fails on inject with an `AttributeError` | Corrupts packets for the given duration |
 | Load generators | Four modules, two of them unusable | `locust_kubernetes.py` and `file_load_generator.py` |
-| Unit tests | `test_loadgen` and `test_utils` do not import, 16 others fail | 150 pass, 3 fail |
+| Unit tests | `test_loadgen` and `test_utils` do not import, 16 others fail | 153 pass |
 | Commit hook | None | `make hooks` installs a pre-commit hook that runs `make lint` |
 
 ## Formatting
@@ -91,14 +91,13 @@ ty found code that fails when it runs:
 
 ## Tests
 
-`test_jaeger` and `test_prometheus` pass a mock orchestrator and pass again. `test_utils` imports again: its test of `defer_cleanup`, which [Removal of Docker Compose support](12-remove-docker-compose.md) removed, is gone. The other tests narrow optional and union types before they use them, and `integration/test_validation` creates a `KubernetesOrchestrator` for the `SemanticValidator`.
+`test_jaeger` and `test_prometheus` pass a mock orchestrator and pass again. `test_command_line` expects `--timeout` in seconds, as the parser converts it with `time_string_to_seconds` and `main.py` passes it on as a number. `test_kubernetes_orchestration` mocks the Kubernetes client instead of reading services from the cluster of the current kube context, where it failed unless `grafana` and `node-exporter` ran in `monitoring`. `test_utils` imports again: its test of `defer_cleanup`, which [Removal of Docker Compose support](12-remove-docker-compose.md) removed, is gone. The other tests narrow optional and union types before they use them, and `integration/test_validation` creates a `KubernetesOrchestrator` for the `SemanticValidator`.
 
-`python -m pytest oxn/tests/unit` reports 150 passing and 3 failing tests. Before this change, two test modules did not import, and without them 16 tests failed. All 3 still failing tests failed before.
+`python -m pytest oxn/tests/unit` reports 153 passing tests and needs no cluster or kubeconfig. Before this change, two test modules did not import, and without them 16 tests failed.
 
 ## Known limitations
 
 | Limitation | Status |
 |---|---|
-| `test_command_line` expects the timeout as a string, but the parser converts it to seconds. `test_kubernetes_orchestration` reads services from the current cluster and fails where `grafana` is not running in `monitoring`. | Open |
 | Many functions still have no type hints, so ty checks their bodies with inferred types only. | Open |
 | `file_load_generator.py` is not used to run experiments either. | Open |

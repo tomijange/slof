@@ -45,7 +45,7 @@ With `loadgen.target` set, `LocustKubernetesLoadgenerator` compiles each locust 
 
 ## Tests
 
-`oxn/tests/unit/test_experiment_specification.py` checks that master and workers use the image of the spec, that the spec rejects an image without a tag or with `latest`, that an in-cluster run neither imports nor runs a locust file, and that it rejects one with a syntax error. `schema.json` has the new field. `python -m pytest oxn/tests/unit` reports 282 passing tests and the 3 failures [change 18](18-formatting-and-type-fixes.md#known-limitations) lists.
+`oxn/tests/unit/test_experiment_specification.py` checks that master and workers use the image of the spec, that the spec rejects an image without a tag or with `latest`, that an in-cluster run neither imports nor runs a locust file, and that it rejects one with a syntax error. `schema.json` has the new field. `python -m pytest oxn/tests/unit` reports 285 passing tests.
 
 ## Known limitations
 

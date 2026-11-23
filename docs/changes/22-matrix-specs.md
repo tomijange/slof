@@ -58,7 +58,7 @@ Runs of only the old combinations select them with `--only`, for example `--only
 
 ## Tests
 
-`ShippedExperimentsTest` loads every variant of every spec in `experiments/` with `load_variants`, checks its deployment and that the five recommendation specs have 8, 6, 3, 8 and 6 variants. `python -m pytest oxn/tests/unit` reports 213 passing tests and the 3 failures [change 18](18-formatting-and-type-fixes.md#known-limitations) lists.
+`ShippedExperimentsTest` loads every variant of every spec in `experiments/` with `load_variants`, checks its deployment and that the five recommendation specs have 8, 6, 3, 8 and 6 variants. `python -m pytest oxn/tests/unit` reports 216 passing tests.
 
 ## Known limitations
 

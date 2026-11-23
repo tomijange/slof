@@ -37,10 +37,10 @@ class CommandLineTests(unittest.TestCase):
     @mock.patch("os.path.exists")
     def test_it_accepts_timeout(self, mock_exists):
         mock_exists.return_value = True
-        test_args = [self.experiment_spec_mock, "--timeout", "120s"]
+        test_args = [self.experiment_spec_mock, "--timeout", "2m"]
         parsed = parser.parse_args(test_args)
         self.assertTrue(parsed)
-        self.assertTrue(parsed.timeout == "120s")
+        self.assertEqual(parsed.timeout, 120.0)
 
     @mock.patch("os.path.exists")
     def test_it_accepts_times(self, mock_exists):
@@ -97,7 +97,7 @@ class CommandLineTests(unittest.TestCase):
         mock_exists.return_value = True
         test_args = [self.experiment_spec_mock]
         parsed = parser.parse_args(test_args)
-        self.assertTrue(parsed.timeout == "1m")
+        self.assertEqual(parsed.timeout, 60.0)
 
     @mock.patch("os.path.exists")
     def test_it_has_default_randomize(self, mock_exists):

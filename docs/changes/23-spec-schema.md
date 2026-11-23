@@ -38,7 +38,7 @@ In GOXN, the format of a spec was only defined by the code that read it, so mist
 
 ## Tests
 
-`oxn/tests/unit/test_schema.py` checks that `schema.json` matches the generated schema and that every spec names it, that own treatments get their params, and, with `jsonschema` from `requirements-dev.txt`, that every shipped spec is valid and that ten typical mistakes are found at their place. `python -m pytest oxn/tests/unit` reports 219 passing tests and the 3 failures [change 18](18-formatting-and-type-fixes.md#known-limitations) lists.
+`oxn/tests/unit/test_schema.py` checks that `schema.json` matches the generated schema and that every spec names it, that own treatments get their params, and, with `jsonschema` from `requirements-dev.txt`, that every shipped spec is valid and that ten typical mistakes are found at their place. `python -m pytest oxn/tests/unit` reports 222 passing tests.
 
 ## Known limitations
 

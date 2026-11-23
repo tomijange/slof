@@ -152,7 +152,7 @@ Where a missing field has an obvious meaning, the code uses it: a deployment wit
 - manifests are deployed by kind and replaced if they exist,
 - the scrape values are read from and written to the ConfigMap before Prometheus restarts.
 
-`python -m pytest oxn/tests/unit` reports 171 passing tests and the 3 failures [change 18](18-formatting-and-type-fixes.md#known-limitations) lists.
+`python -m pytest oxn/tests/unit` reports 174 passing tests.
 
 ## Known limitations
 

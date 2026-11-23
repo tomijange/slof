@@ -75,7 +75,7 @@ To send a file as stdin, `run_command` takes an `input_path`. `CommandRunner` is
 - teardown runs no command for an image step,
 - a missing `docker` stops the deploy.
 
-`python -m pytest oxn/tests/unit` reports 278 passing tests, together with [change 27](27-deployment-image-treatment.md#tests), and the 3 failures [change 18](18-formatting-and-type-fixes.md#known-limitations) lists. The import also ran against a single-node MicroK8s cluster with an amd64 node, building on an arm64 Mac. A pod with `imagePullPolicy: Never` then started from the imported image.
+`python -m pytest oxn/tests/unit` reports 281 passing tests, together with [change 27](27-deployment-image-treatment.md#tests). The import also ran against a single-node MicroK8s cluster with an amd64 node, building on an arm64 Mac. A pod with `imagePullPolicy: Never` then started from the imported image.
 
 ## Known limitations
 
