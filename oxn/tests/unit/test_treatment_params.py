@@ -93,6 +93,10 @@ class SpecTreatmentValidationTest(unittest.TestCase):
             ),
             ("security_context_kubernetes", {**SELECTOR, "capabilities": {"add": []}}, "capabilities.add"),
             ("deployment_image", {**SELECTOR, "image": ""}, "image"),
+            ("deployment_resources", {**SELECTOR, "limits": {"memory": "256m"}}, "limits.memory"),
+            ("deployment_resources", {**SELECTOR, "requests": {"cpu": "1Gi"}}, "requests.cpu"),
+            ("deployment_resources", {**SELECTOR, "requests": {}}, "requests"),
+            ("deployment_resources", {**SELECTOR, "limits": {"cpu": True}}, "limits.cpu"),
         ):
             with self.subTest(action=action, field=field):
                 self.assertIn(f"{field}:", self._error(action, params))
@@ -108,6 +112,9 @@ class SpecTreatmentValidationTest(unittest.TestCase):
             ("scale_deployment", {**SELECTOR, "scale_to": 0}),
             ("deployment_image", {**SELECTOR, "image": "ghcr.io/open-telemetry/demo:2.0.2-ad"}),
             ("deployment_image", {**SELECTOR, "image": "busybox", "container": "ad"}),
+            ("deployment_resources", {**SELECTOR, "limits": {"cpu": "500m", "memory": "256Mi"}}),
+            ("deployment_resources", {**SELECTOR, "requests": {"cpu": "0.25"}, "container": "ad"}),
+            ("deployment_resources", {**SELECTOR, "requests": {"cpu": 0.5}, "limits": {"cpu": 2, "memory": 1024}}),
             ("kube_probl", {"sampling_percentage": 5.0, "hash_seed": 22}),
             ("kubernetes_otel_metrics_interval", {**SELECTOR, "interval": "15s"}),
             ("kubernetes_prometheus_interval", {"interval": "5s", "evaluation_interval": "5s", "scrape_timeout": "3s"}),
@@ -115,6 +122,22 @@ class SpecTreatmentValidationTest(unittest.TestCase):
         ):
             with self.subTest(action=action):
                 self.assertIsInstance(self._treatment(action, params).params, TreatmentParams)
+
+    def test_resources_need_a_value_and_requests_within_limits(self):
+        for params, expected in (
+            (SELECTOR, "Set requests, limits or both"),
+            (
+                {**SELECTOR, "requests": {"cpu": "1"}, "limits": {"cpu": "500m"}},
+                "cpu request 1 is above its limit 500m",
+            ),
+            (
+                {**SELECTOR, "requests": {"memory": "1Gi"}, "limits": {"memory": "1000Mi"}},
+                "memory request 1Gi is above its limit 1000Mi",
+            ),
+        ):
+            with self.subTest(params=params):
+                self.assertIn(expected, self._error("deployment_resources", params))
+        self._treatment("deployment_resources", {**SELECTOR, "requests": {"cpu": "1"}, "limits": {"cpu": "1000m"}})
 
     def test_derived_values_are_properties(self):
         params = self._treatment("kubernetes_otel_metrics_interval", {**SELECTOR, "interval": "1s"}).params

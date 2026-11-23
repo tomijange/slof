@@ -47,11 +47,11 @@ The engine, load generators, observability clients and treatments use the SUE th
 |---|---|
 | Lifecycle | `orchestrate`, `ready`, `teardown` |
 | Addresses | `get_address_for_service`, `get_prometheus_url` and `get_jaeger_url`, external through the API server proxy or `internal=True` for the cluster DNS name, `http_session` for external urls |
-| Workloads | `get_instances`, `kill_instance`, `get_replicas`, `scale`, `restart`, `is_ready`, `get_environment_variable`, `set_environment_variable`, `get_image`, `set_image` |
+| Workloads | `get_instances`, `kill_instance`, `get_replicas`, `scale`, `restart`, `is_ready`, `get_environment_variable`, `set_environment_variable`, `get_image`, `set_image`, `get_resources`, `set_resources` |
 | Network faults | `prepare_network_faults`, `set_network_delay`, `set_network_loss`, `set_network_corruption`, `remove_network_faults` |
 | Telemetry configuration | Get and set the global scrape values of the SUE's Prometheus and the collector's probabilistic sampler. Setting restarts the component |
 
-Workloads are addressed with a `WorkloadSelector` from `models/workload.py`: a namespace and a label with its value, as in the `namespace`, `label_selector` and `label` params of a treatment. A `WorkloadInstance` is one running copy.
+Workloads are addressed with a `WorkloadSelector` from `models/workload.py`: a namespace and a label with its value, as in the `namespace`, `label_selector` and `label` params of a treatment. A `WorkloadInstance` is one running copy. `ContainerResources` holds the requests and limits of a container, by resource name.
 
 `KubernetesOrchestrator` is the only implementation. A workload is a deployment and an instance is a pod. The scrape values and the sampler are written to the `prometheus` and `otel-collector` ConfigMaps in `system-under-evaluation`. Network faults go through the steering sidecar: `prepare_network_faults` adds the container from `steering/steering_container.py` to the deployment with `SteeringController`, which then sends the pods `tc netem` commands through the API server proxy. Its methods that take `V1Deployment` and `V1Pod` objects, such as `get_deployment` and `apply_security_context_to_deployment`, are for Kubernetes-only code, and `deploy_yaml` and `delete_yaml` create and delete the Locust manifests.
 

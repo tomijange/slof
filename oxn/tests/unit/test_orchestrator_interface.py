@@ -9,11 +9,11 @@ from kubernetes.client.exceptions import ApiException
 from oxn.common.errors import OrchestratorException, OrchestratorResourceNotFoundException, OxnException
 from oxn.core.validation import validate_syntax
 from oxn.models.orchestrator import Orchestrator
-from oxn.models.workload import WorkloadInstance, WorkloadSelector
+from oxn.models.workload import ContainerResources, WorkloadInstance, WorkloadSelector
 from oxn.orchestration.kubernetes_orchestrator import PROMETHEUS, KubernetesOrchestrator
 from oxn.steering.steering_controller import SIDECAR_CONTAINER_NAME, SteeringController
 from oxn.tests.unit.spec_mocks import kubernetes_experiment
-from oxn.treatments.compile_time import DeploymentImageTreatment
+from oxn.treatments.compile_time import DeploymentImageTreatment, DeploymentResourcesTreatment
 from oxn.treatments.registry import TreatmentRegistry
 from oxn.treatments.runtime import EmptyKubernetesTreatment, KillTreatment, NetworkDelayTreatment
 
@@ -134,6 +134,56 @@ class TreatmentOrchestratorTest(unittest.TestCase):
         orchestrator.set_image.assert_not_called()
         self.assertEqual(treatment.messages, ["no deployment"])
 
+    def test_the_resources_are_changed_and_changed_back(self):
+        orchestrator = generic_orchestrator()
+        before = ContainerResources(
+            requests={"cpu": "100m", "memory": "128Mi", "ephemeral-storage": "1Gi"}, limits={"memory": "512Mi"}
+        )
+        orchestrator.get_resources.return_value = before
+        params = {**SELECTOR, "requests": {"cpu": "250m"}, "limits": {"cpu": "500m", "memory": "256Mi"}}
+        treatment = DeploymentResourcesTreatment(params=params, name="small ad", orchestrator=orchestrator)
+
+        self.assertTrue(treatment.preconditions())
+        treatment.inject()
+        treatment.clean()
+
+        orchestrator.get_resources.assert_called_once_with(WORKLOAD, None)
+        during = ContainerResources(
+            requests={"cpu": "250m", "memory": "128Mi", "ephemeral-storage": "1Gi"},
+            limits={"memory": "256Mi", "cpu": "500m"},
+        )
+        self.assertEqual(
+            orchestrator.set_resources.call_args_list,
+            [mock.call(WORKLOAD, during, None), mock.call(WORKLOAD, before, None)],
+        )
+        self.assertEqual(treatment.messages, [])
+
+    def test_resources_are_not_changed_if_a_request_would_exceed_a_limit_of_the_chart(self):
+        orchestrator = generic_orchestrator()
+        orchestrator.get_resources.return_value = ContainerResources(limits={"memory": "300Mi"})
+        treatment = DeploymentResourcesTreatment(
+            params={**SELECTOR, "requests": {"memory": "512Mi"}}, name="r", orchestrator=orchestrator
+        )
+
+        treatment.inject()
+        treatment.clean()
+
+        orchestrator.set_resources.assert_not_called()
+        self.assertIn("memory request 512Mi is above its limit 300Mi", treatment.messages[0])
+
+    def test_resources_are_not_changed_back_if_they_could_not_be_read(self):
+        orchestrator = generic_orchestrator()
+        orchestrator.get_resources.side_effect = OrchestratorException(message="no deployment", explanation="")
+        treatment = DeploymentResourcesTreatment(
+            params={**SELECTOR, "limits": {"cpu": "1"}}, name="r", orchestrator=orchestrator
+        )
+
+        treatment.inject()
+        treatment.clean()
+
+        orchestrator.set_resources.assert_not_called()
+        self.assertEqual(treatment.messages, ["no deployment"])
+
 
 class KubernetesOrchestratorTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -207,6 +257,40 @@ class KubernetesOrchestratorTest(unittest.TestCase):
             body={"spec": {"template": {"spec": {"containers": [{"name": "ad", "image": "ad:2"}]}}}},
         )
         wait.assert_called_once()
+
+    def test_resources_are_read_from_the_main_container_or_a_named_one(self):
+        found = self._deployment("ad", SIDECAR_CONTAINER_NAME)
+        containers(found)[0].resources = client.V1ResourceRequirements(
+            requests={"cpu": "100m"}, limits={"memory": "256Mi"}
+        )
+        self.assertEqual(
+            self.orchestrator.get_resources(WORKLOAD), ContainerResources({"cpu": "100m"}, {"memory": "256Mi"})
+        )
+        self.assertEqual(self.orchestrator.get_resources(WORKLOAD, SIDECAR_CONTAINER_NAME), ContainerResources())
+        with self.assertRaises(OrchestratorResourceNotFoundException):
+            self.orchestrator.get_resources(WORKLOAD, "other")
+
+    @mock.patch.object(KubernetesOrchestrator, "_wait_until_rollout_done")
+    def test_setting_resources_removes_the_ones_left_out_and_waits_for_the_rollout(self, wait):
+        found = self._deployment("ad", SIDECAR_CONTAINER_NAME)
+        containers(found)[0].resources = client.V1ResourceRequirements(
+            requests={"cpu": "100m", "memory": "128Mi"}, limits={"memory": "256Mi"}
+        )
+        self.orchestrator.set_resources(WORKLOAD, ContainerResources(requests={"cpu": "1"}, limits={"cpu": "2"}))
+        resources = {"requests": {"memory": None, "cpu": "1"}, "limits": {"memory": None, "cpu": "2"}}
+        self.apps.patch_namespaced_deployment.assert_called_once_with(
+            name="ad",
+            namespace="sue",
+            body={"spec": {"template": {"spec": {"containers": [{"name": "ad", "resources": resources}]}}}},
+        )
+        wait.assert_called_once()
+
+    @mock.patch.object(KubernetesOrchestrator, "_wait_until_rollout_done")
+    def test_setting_no_resources_on_a_container_without_any_changes_nothing(self, wait):
+        self._deployment("ad")
+        self.orchestrator.set_resources(WORKLOAD, ContainerResources())
+        self.apps.patch_namespaced_deployment.assert_not_called()
+        wait.assert_not_called()
 
     def test_a_rollout_is_done_when_every_replica_runs_the_new_template(self):
         def status(generation=2, observed=2, replicas=2, updated=2, available=2):

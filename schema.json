@@ -429,6 +429,122 @@
       "title": "DeploymentImageParams",
       "type": "object"
     },
+    "DeploymentResourcesParams": {
+      "additionalProperties": false,
+      "description": "Params of deployment_resources",
+      "properties": {
+        "namespace": {
+          "anyOf": [
+            {
+              "title": "Namespace",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Namespace"
+        },
+        "label_selector": {
+          "anyOf": [
+            {
+              "description": "The label key, for example app.kubernetes.io/name",
+              "title": "Label Selector",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Label Selector",
+          "description": "The label key, for example app.kubernetes.io/name"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "description": "The value of the label, for example recommendation",
+              "title": "Label",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Label",
+          "description": "The value of the label, for example recommendation"
+        },
+        "requests": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResourceQuantities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The requests while the treatment is in place. Resources it leaves out keep their request"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The requests while the treatment is in place. Resources it leaves out keep their request"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResourceQuantities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The limits while the treatment is in place. Resources it leaves out keep their limit"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The limits while the treatment is in place. Resources it leaves out keep their limit"
+        },
+        "container": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The container whose resources change, by default the first container of the pod template",
+              "title": "Container"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Container",
+          "description": "The container whose resources change, by default the first container of the pod template"
+        }
+      },
+      "required": [
+        "namespace",
+        "label_selector",
+        "label"
+      ],
+      "title": "DeploymentResourcesParams",
+      "type": "object"
+    },
     "DeploymentScaleParams": {
       "additionalProperties": false,
       "description": "Params of scale_deployment",
@@ -1983,6 +2099,70 @@
       "title": "PrometheusService",
       "type": "object"
     },
+    "ResourceQuantities": {
+      "additionalProperties": false,
+      "description": "CPU and memory of a request or a limit, at least one of them",
+      "properties": {
+        "cpu": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "examples": [
+                    "500m",
+                    2
+                  ],
+                  "pattern": "^\\d+(\\.\\d+)?m?$",
+                  "type": [
+                    "string",
+                    "number"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Cpu"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Cpu"
+        },
+        "memory": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "examples": [
+                    "256Mi",
+                    "1Gi"
+                  ],
+                  "pattern": "^\\d+(\\.\\d+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$",
+                  "type": [
+                    "string",
+                    "integer"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Memory"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Memory"
+        }
+      },
+      "title": "ResourceQuantities",
+      "type": "object"
+    },
     "SecurityContextParams": {
       "additionalProperties": false,
       "description": "Params of security_context_kubernetes",
@@ -2320,6 +2500,7 @@
                 "kubernetes_otel_metrics_interval",
                 "scale_deployment",
                 "deployment_image",
+                "deployment_resources",
                 "security_context_kubernetes"
               ],
               "description": "The treatment to run, see the params for each action"
@@ -2563,6 +2744,26 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/DeploymentImageParams"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "deployment_resources"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "description": "Will change the CPU and memory requests and limits of a container of a workload and back to the ones before.",
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/DeploymentResourcesParams"
               }
             }
           }

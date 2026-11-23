@@ -41,6 +41,7 @@ class TreatmentKindTest(unittest.TestCase):
         "kube_probl",
         "scale_deployment",
         "deployment_image",
+        "deployment_resources",
         "kubernetes_prometheus_interval",
     }
 

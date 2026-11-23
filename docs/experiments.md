@@ -253,6 +253,7 @@ The first five are used by the shipped specs.
 | `kubernetes_kill` | Runtime | Kills pods of a deployment |
 | `scale_deployment` | Compile-time | Scales a deployment and back to its replicas before |
 | `deployment_image` | Compile-time | Changes the image of a container of a deployment, waits for the rollout, and changes it back |
+| `deployment_resources` | Compile-time | Changes the CPU and memory requests and limits of a container of a deployment, waits for the rollout, and changes them back |
 | `security_context_kubernetes` | Compile-time | Adds Linux capabilities to every container of a deployment |
 
 All of them except `empty_kubernetes` and `security_context_kubernetes` only use the [orchestrator interface](architecture.md#orchestrators), so they would also run with another orchestrator. The `kubernetes` in the other action names is historical.
@@ -275,12 +276,32 @@ Parameters without a default are required.
 | `amount_to_kill` | `kubernetes_kill` | Integer, at least 1 | |
 | `scale_to` | `scale_deployment` | Integer, at least 0 | |
 | `image` | `deployment_image` | Image reference, like `ghcr.io/open-telemetry/demo:2.0.2-recommendation` | |
-| `container` | `deployment_image` | Name of a container of the deployment | The first container of the pod template |
+| `container` | `deployment_image`, `deployment_resources` | Name of a container of the deployment | The first container of the pod template |
+| `requests`, `limits` | `deployment_resources` | `{cpu: 500m, memory: 256Mi}`, at least one of the two. CPU in cores or millicores like `2`, `0.5` or `500m`, memory in bytes like `256Mi` or `1Gi`. `256m` is rejected, it means 0.256 bytes. At least one of `requests` and `limits`, and no request above its limit | Resources left out keep the values of the chart |
 | `sampling_percentage` | `kube_probl` | Number from 0 to 100. Above 20, `oxn` warns | |
 | `hash_seed` | `kube_probl` | Integer | |
 | `interval` | `kubernetes_otel_metrics_interval` | Time string | |
 | `interval`, `evaluation_interval`, `scrape_timeout` | `kubernetes_prometheus_interval` | Prometheus duration, like `15s` or `1m30s` | |
 | `capabilities` | `security_context_kubernetes` | `{add: [NET_ADMIN], drop: [...]}`, `add` with at least one entry | `drop: []` |
+
+`deployment_resources` only changes the requests and limits it names. The others keep the values the chart sets, and `clean` puts back exactly the values from before. A spec with a request above its limit fails before the deploy. If the request is above a limit that only the chart sets, the treatment changes nothing and adds a message to the run. A matrix can compare allocations:
+
+```yaml
+matrix:
+  size:
+    small: { cpu: 250m, memory: 128Mi }
+    large: { cpu: 2, memory: 1Gi }
+experiment:
+  treatments:
+    - recommendation_resources:
+        action: deployment_resources
+        params:
+          namespace: system-under-evaluation
+          label_selector: app.kubernetes.io/name
+          label: recommendation
+          requests: { cpu: "${{ size.cpu }}", memory: "${{ size.memory }}" }
+          limits: { cpu: "${{ size.cpu }}", memory: "${{ size.memory }}" }
+```
 
 Each treatment module in `oxn/treatments/runtime/` and `oxn/treatments/compile_time/` defines its parameters as a pydantic model next to the treatment class. The shared parts, such as the time string and the deployment selector, are in `oxn/models/treatment_params.py`.
 

@@ -1,11 +1,13 @@
 """
 Purpose: Names the parts of the SUE that treatments act on, independent of the orchestrator.
-Functionality: WorkloadSelector selects a workload, WorkloadInstance is one running copy of it.
+Functionality: WorkloadSelector selects a workload, WorkloadInstance is one running copy of it, ContainerResources
+    are the compute resources of one container of it.
 Connection: Treatments pass them to the methods of oxn.models.orchestrator.Orchestrator. PodSelectorParams in
     oxn/models/treatment_params.py builds a WorkloadSelector from the params of a treatment.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Dict
 
 
 @dataclass(frozen=True)
@@ -36,3 +38,18 @@ class WorkloadInstance:
     state: str
     """The state as the orchestrator reports it, for example the phase of a pod"""
     running: bool
+
+
+@dataclass(frozen=True)
+class ContainerResources:
+    """
+    The compute resources of a container, by resource name such as cpu or memory
+
+    Values are quantities in the Kubernetes format, like 500m CPU or 256Mi memory. A resource without an entry has no
+    request or limit.
+    """
+
+    requests: Dict[str, str] = field(default_factory=dict)
+    """What the container is guaranteed, and what the scheduler reserves for it"""
+    limits: Dict[str, str] = field(default_factory=dict)
+    """What the container may use at most. Above its memory limit it is killed, above its CPU limit throttled"""

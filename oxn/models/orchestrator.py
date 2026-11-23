@@ -14,7 +14,7 @@ import requests
 from urllib3.util import Retry
 
 from oxn.models.experiment_spec import ServiceReference
-from oxn.models.workload import WorkloadInstance, WorkloadSelector
+from oxn.models.workload import ContainerResources, WorkloadInstance, WorkloadSelector
 
 
 class Orchestrator(ABC):
@@ -102,6 +102,21 @@ class Orchestrator(ABC):
         Change the image of a container of a workload, by default of its main container
 
         Replaces the copies of the workload and waits until every copy runs the new image.
+        """
+
+    @abstractmethod
+    def get_resources(self, workload: WorkloadSelector, container: Optional[str] = None) -> ContainerResources:
+        """Return the resource requests and limits of a container of a workload, by default of its main container"""
+
+    @abstractmethod
+    def set_resources(
+        self, workload: WorkloadSelector, resources: ContainerResources, container: Optional[str] = None
+    ) -> None:
+        """
+        Set the resource requests and limits of a container of a workload, by default of its main container
+
+        The container gets exactly these requests and limits, resources missing from them are removed. Replaces the
+        copies of the workload and waits until every copy runs with them.
         """
 
     # Network faults with tc netem, inside every copy of a workload

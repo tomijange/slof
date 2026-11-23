@@ -17,6 +17,7 @@ from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import TreatmentParams
 from oxn.treatments.compile_time import (
     DeploymentImageTreatment,
+    DeploymentResourcesTreatment,
     DeploymentScaleTreatment,
     KubernetesApplySecurityContextTreatment,
     MetricsExportIntervalTreatment,
@@ -46,6 +47,7 @@ BUILTIN_TREATMENTS: List[type[Treatment]] = [
     MetricsExportIntervalTreatment,
     DeploymentScaleTreatment,
     DeploymentImageTreatment,
+    DeploymentResourcesTreatment,
     KubernetesApplySecurityContextTreatment,
 ]
 """The treatments every registry starts with"""

@@ -25,7 +25,7 @@ from oxn.common.log import log_exception
 from oxn.common.settings import JAEGER_PORT, PROMETHEUS_PORT
 from oxn.models.experiment_spec import ExperimentSpec, ServiceReference, Services
 from oxn.models.orchestrator import Orchestrator
-from oxn.models.workload import WorkloadInstance, WorkloadSelector
+from oxn.models.workload import ContainerResources, WorkloadInstance, WorkloadSelector
 from oxn.orchestration.cluster_proxy import ClusterProxy
 from oxn.orchestration.deployment import Deployment
 from oxn.orchestration.kubernetes_objects import name_and_namespace, pod_containers, pod_selector
@@ -376,6 +376,46 @@ class KubernetesOrchestrator(Orchestrator):
         logger.info(f"Image of container {container_name} of deployment {deployment_name} set to {image}")
         self._wait_until_rollout_done(deployment, f"changing the image of {container_name} to {image}")
 
+    def get_resources(self, workload: WorkloadSelector, container: Optional[str] = None) -> ContainerResources:
+        resources = self._container(self.get_workload_deployment(workload), container).resources
+        if resources is None:
+            return ContainerResources()
+        return ContainerResources(requests=dict(resources.requests or {}), limits=dict(resources.limits or {}))
+
+    def set_resources(
+        self, workload: WorkloadSelector, resources: ContainerResources, container: Optional[str] = None
+    ) -> None:
+        deployment = self.get_workload_deployment(workload)
+        deployment_name, namespace = name_and_namespace(deployment)
+        found = self._container(deployment, container)
+        current = found.resources or client.V1ResourceRequirements()
+        # a strategic merge patch merges the requests and limits maps, so null removes what the new ones leave out
+        patch: Dict[str, Dict[str, Optional[str]]] = {}
+        for kind, before, after in (
+            ("requests", current.requests or {}, resources.requests),
+            ("limits", current.limits or {}, resources.limits),
+        ):
+            values: Dict[str, Optional[str]] = {name: None for name in before if name not in after}
+            values.update(after)
+            if values:
+                patch[kind] = values
+        if not patch:
+            logger.info(f"Resources of container {found.name} of deployment {deployment_name} are already set")
+            return
+        body = {"spec": {"template": {"spec": {"containers": [{"name": found.name, "resources": patch}]}}}}
+        try:
+            self.api_client.patch_namespaced_deployment(name=deployment_name, namespace=namespace, body=body)
+        except ApiException as e:
+            raise OrchestratorException(
+                message=f"Error while changing the resources of the deployment with {workload}: {e.body}",
+                explanation=str(e),
+            )
+        logger.info(
+            f"Resources of container {found.name} of deployment {deployment_name} set to "
+            f"requests {resources.requests or 'none'} and limits {resources.limits or 'none'}"
+        )
+        self._wait_until_rollout_done(deployment, f"changing the resources of {found.name}")
+
     def _container(self, deployment: V1Deployment, name: Optional[str]) -> client.V1Container:
         """The container of the pod template with a name, by default the main container"""
         if name is None:
@@ -663,7 +703,8 @@ class KubernetesOrchestrator(Orchestrator):
             if time.monotonic() > deadline:
                 raise OrchestratorException(
                     message=f"Deployment {name} did not roll out within {timeout:.0f} seconds after {reason}",
-                    explanation="Check its pods, for example for an image that cannot be pulled",
+                    explanation="Check its pods, for example for an image that cannot be pulled, requests that no "
+                    "node has room for, or a memory limit the container exceeds",
                 )
             logger.info(f"Waiting for deployment {name} to roll out after {reason}")
             time.sleep(2)
