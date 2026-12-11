@@ -77,6 +77,7 @@ class Engine:
         only: Sequence[str] = (),
         fail_fast=False,
         dashboard=False,
+        time_factor: float = 1.0,
     ):
         assert configuration_path is not None, "Configuration path must be specified"
         self.config = configuration_path
@@ -92,7 +93,9 @@ class Engine:
         self.report_path = report_path
         """The path to write the experiment report to"""
         assert report_path is not None, "Report path must be specified"
-        self.reporter = Reporter(report_path=report_path)
+        self.time_factor = time_factor
+        """How many times faster the timeline of every run goes than the spec says, see time_factor.speed_up"""
+        self.reporter = Reporter(report_path=report_path, time_factor=time_factor)
         """A reference to a reporter instance"""
         self.context = Context(treatment_file_path=treatment_file)
         """A reference to a treatment context"""
@@ -122,7 +125,14 @@ class Engine:
         Read the experiment specification file, expand its matrix and validate the selected variants syntactically,
         including the treatment params
         """
-        self.variants = load_variants(self.config, treatments=self.treatment_registry, only=self.only)
+        self.variants = load_variants(
+            self.config, treatments=self.treatment_registry, only=self.only, time_factor=self.time_factor
+        )
+        if self.time_factor != 1:
+            logger.warning(
+                f"Running the timeline of every run {self.time_factor:g} times faster than {self.config} says. "
+                "--time-factor is meant for development, the results are not comparable to full runs"
+            )
         if self.variants[0].variant.levels:
             logger.info(
                 f"Experiment specification {self.config} is valid, running {len(self.variants)} variants: "
@@ -256,6 +266,7 @@ class Engine:
             "variant": self.runner.variant.id,
             "factors": self.runner.variant.factors,
             "run": self.runner.short_id,
+            "time_factor": self.time_factor,
         }
         for _, response in self.runner.observer.variables().items():
             if response.data is None:

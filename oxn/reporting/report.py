@@ -29,8 +29,12 @@ class Reporter:
     def __init__(
         self,
         report_path: str,
+        time_factor: float = 1.0,
     ):
         self.report_data: dict[str, dict[str, Any]] = {"report": {"runs": {}}}
+        if time_factor != 1:
+            # the times in the report are real times, a reader needs the factor to compare them to the spec
+            self.report_data["report"]["time_factor"] = time_factor
         self.report_path = report_path
         self.report_file_name = f"report_{datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.yaml"
         self.interactions = []

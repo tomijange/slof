@@ -20,7 +20,7 @@ import pandas as pd
 from pydantic import BeforeValidator, Field, PrivateAttr, ValidationInfo, field_validator, model_validator
 
 from oxn.common.errors import OxnException
-from oxn.common.utils import time_string_to_seconds, utc_timestamp, validate_time_string
+from oxn.common.utils import scale_time_string, time_string_to_seconds, utc_timestamp, validate_time_string
 from oxn.models.experiment_spec import resolve_spec_path
 from oxn.models.treatment import Treatment, TreatmentStep
 from oxn.models.treatment_params import TimeString, TreatmentParams
@@ -338,6 +338,16 @@ class CarbonAutoscaleParams(TreatmentParams):
         if not sets_anything:
             raise ValueError("The policy has to set replicas, requests or limits")
         return self
+
+    def sped_up(self, factor: float) -> "CarbonAutoscaleParams":
+        """The same window of the trace, replayed and evaluated factor times faster"""
+        return self.model_copy(
+            update={
+                "replay_over": scale_time_string(self.replay_over, factor),
+                "evaluate_every": scale_time_string(self.evaluate_every, factor),
+                "min_hold": None if self.min_hold is None else scale_time_string(self.min_hold, factor),
+            }
+        )
 
     def workload(self, target: ScalingTarget) -> WorkloadSelector:
         """The deployment of a target, as the orchestrator takes it"""

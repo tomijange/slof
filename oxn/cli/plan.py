@@ -28,8 +28,8 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
 
 
-def describe_plan(path: str, variants: List[ExperimentVariant], times: int) -> str:
-    """The runs that oxn <path> --times <times> would do, as text"""
+def describe_plan(path: str, variants: List[ExperimentVariant], times: int, time_factor: float = 1.0) -> str:
+    """The runs that oxn <path> --times <times> --time-factor <time_factor> would do, as text"""
     load_times = [time_string_to_seconds(experiment.spec.experiment.loadgen.run_time) for experiment in variants]
     total = sum(load_times) * times
     runs = len(variants) * times
@@ -38,6 +38,8 @@ def describe_plan(path: str, variants: List[ExperimentVariant], times: int) -> s
     else:
         count = f"no matrix, {_count(runs, 'run')}"
     lines = [f"{path}: {count}, {format_duration(total)} of load plus deployment and teardown"]
+    if time_factor != 1:
+        lines[0] += f", {time_factor:g} times faster than the spec"
     if variants[0].variant.levels:
         width = max(len(experiment.variant.id) for experiment in variants)
         lines += [

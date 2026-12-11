@@ -37,6 +37,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 30-deployment-resources-treatment
 31-treatment-stages
 32-carbon-autoscale
+33-time-factor
 ```
 
 ## In order
@@ -75,6 +76,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 30 | [Deployment resources treatment](30-deployment-resources-treatment.md) | `deployment_resources` changes the CPU and memory requests and limits of a container of a deployment before the load and changes them back. Quantities and requests within limits are checked while the spec is parsed. The `Orchestrator` interface gets `get_resources` and `set_resources` |
 | 31 | [Treatment stages and packages](31-treatment-stages.md) | The spec says when a treatment runs, with `stage`, `wait` and `duration` per entry, and any treatment runs in either stage. The runner owns all timing and cleans the last treatment first. `duration` moves out of `params`. `scale_deployment` waits for its replicas, `kubernetes_kill` picks its pods on inject. No `--randomize`. No `RuntimeTreatment` and `CompileTimeTreatment`. Packages `fault/`, `workload/` and `telemetry/` |
 | 32 | [Carbon-aware scaling treatment](32-carbon-autoscale.md) | `carbon_autoscale` replays a fixed carbon intensity curve and sets the replicas, requests and limits of several deployments at once by shared bands with overrides per deployment, the same in every run. Treatments can apply timed steps and store records under `treatment_<name>`. Orchestrator methods that change a workload return right away, and every treatment waits with `wait_for_rollout` |
+| 33 | [Time factor](33-time-factor.md) | For development only, `--time-factor N` runs the timeline of every run N times faster: load time, treatment `wait` and `duration`, response windows and the replay of `carbon_autoscale`. Times of the SUE stay. The factor is recorded in the report and the store |
 
 ## GOXN and now
 
@@ -101,6 +103,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Experiment key in reports | `e3b0c442` for every spec | Hash of the spec path, and of the variant for a spec with a matrix | [16](16-refactorings.md#experiment-key), [21](21-experiment-matrix.md#results) | [Experiments](../experiments.md#results) |
 | Experiment variants | One spec file per combination of values, 23 `recommendation_k8_*` specs | A `matrix` section in one spec, one variant per combination, 5 `recommendation_k8_*` specs with 31 variants | [21](21-experiment-matrix.md#the-matrix-section), [22](22-matrix-specs.md#the-specs) | [Experiments](../experiments.md#matrix), [Experiment design](../experiment-design.md#the-specs-and-what-to-compare) |
 | Repetitions | `--times` repeats one spec in a row, a failed run stops the rest and `oxn` exits with 0 | Rounds that interleave the variants, a failed run is torn down and the next starts, exit status 1 | [21](21-experiment-matrix.md#running-the-variants) | [Experiments](../experiments.md#running-a-matrix) |
+| Length of a run | The times of the spec | The times of the spec, or `--time-factor` times faster to try a spec during development | [33](33-time-factor.md#the-option) | [Experiments](../experiments.md#running-an-experiment) |
 | Watching a run | Only the log, responses after the run | `--dashboard`, a live Grafana dashboard per run, kept pinned afterwards | [24](24-live-dashboard.md#the-dashboard) | [Experiments](../experiments.md#live-dashboard) |
 | Load generator in the cluster | In `system-under-evaluation`, so it counts toward the SUE, untagged image, only the first locust file, no metrics, pods outlive a failed run | In `oxn-loadgen`, `locustio/locust:2.37.9` or `loadgen.image`, every locust file and data file, `locust_*` metrics scraped by Prometheus, removed after an error | [25](25-in-cluster-locust.md#own-namespace), [29](29-locust-image.md#the-image-field) | [Locust](../tools/locust.md#managed-by-oxn), [Experiment design](../experiment-design.md#what-gets-measured) |
 | Missing data | A response without data aborts the run | It is skipped with a warning | [6](06-skip-missing-responses.md#skipping-responses-without-data) | [Experiments](../experiments.md#results) |
@@ -136,6 +139,7 @@ What the changes so far leave open:
 | `deployment_resources` only sets CPU and memory of one container, and requests no node has room for are only noticed when the rollout times out. | [30](30-deployment-resources-treatment.md#known-limitations) |
 | Timed load treatments cannot overlap, the rollout timeout of `scale_deployment` is fixed, `kubernetes_kill` does not wait for replaced pods, and an old spec without `stage: setup` runs its former compile-time treatments during the load. | [31](31-treatment-stages.md#known-limitations) |
 | `carbon_autoscale` is open loop only, sets absolute values, holds the load stage until its last step, replaces the pods on a resource change, and `oxn plan` does not list its steps. | [32](32-carbon-autoscale.md#known-limitations) |
+| `--time-factor` does not speed up the SUE, keeps the `step` of responses, and runs with a factor share the experiment key with full runs. | [33](33-time-factor.md#known-limitations) |
 
 ## Writing a change page
 

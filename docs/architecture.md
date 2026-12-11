@@ -22,7 +22,7 @@
 1. `oxn/__main__.py` calls `cli/main.py`.
 2. `main.py` parses the command line with `argparser.py` and sets up logging with `log.py`. `oxn setup`, `oxn plan`, `oxn deploy`, `oxn teardown` and `oxn schema` branch off here.
 3. `main.py` creates an `Engine` from `engine.py`. `context.py` loads any treatments passed with `--extend`, and the engine puts them into a `TreatmentRegistry` from `treatments/registry.py`, next to the built-in ones.
-4. The engine reads the spec with `validation.py`. `matrix.py` expands its `matrix` section into one raw spec per variant, with the placeholders filled in, and applies `--only`. `validation.py` parses every variant into the `ExperimentSpec` model from `models/experiment_spec.py`. The registry checks the action and params of every treatment while the spec is parsed, so a wrong treatment stops `oxn` before anything is deployed. The orchestrators, load generator, runner and observer all read from that model.
+4. The engine reads the spec with `validation.py`. `matrix.py` expands its `matrix` section into one raw spec per variant, with the placeholders filled in, and applies `--only`. `validation.py` parses every variant into the `ExperimentSpec` model from `models/experiment_spec.py`. The registry checks the action and params of every treatment while the spec is parsed, so a wrong treatment stops `oxn` before anything is deployed. With `--time-factor`, `time_factor.py` then divides the times on the timeline of every variant. The orchestrators, load generator, runner and observer all read from that model.
 
 ## One experiment run
 

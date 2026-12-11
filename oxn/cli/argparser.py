@@ -41,6 +41,31 @@ def add_logging_options(target, default_level="info"):
     )
 
 
+def positive_factor(value: str) -> float:
+    try:
+        factor = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value} is not a number")
+    if not factor > 0 or factor == float("inf"):
+        raise argparse.ArgumentTypeError(f"{value} is not a number above 0")
+    return factor
+
+
+def add_time_factor_option(target):
+    """Add the option that speeds up the timeline of every run"""
+    target.add_argument(
+        "--time-factor",
+        dest="time_factor",
+        type=positive_factor,
+        default=1.0,
+        metavar="FACTOR",
+        help="For development only: run the timeline of every run FACTOR times faster, for example 10 to try a spec "
+        "in a tenth of its time. The results are not comparable to full runs. "
+        "The load time, the wait and duration of treatments, the windows of responses and the replay of "
+        "carbon_autoscale are divided by it. Times of the SUE, such as a network delay, stay. Default is 1",
+    )
+
+
 def add_only_option(target):
     """Add the option that selects variants of a spec's matrix"""
     target.add_argument(
@@ -100,6 +125,7 @@ parser.add_argument(
     help="Stop at the first failed run. Per default, a failed run is torn down and the next run starts",
 )
 add_only_option(parser)
+add_time_factor_option(parser)
 parser.add_argument(
     "--extend",
     dest="extend",
@@ -183,6 +209,7 @@ plan_parser.add_argument(
     help="Path to an oxn experiment specification.",
 )
 add_only_option(plan_parser)
+add_time_factor_option(plan_parser)
 plan_parser.add_argument("--times", default=1, type=int, help="Runs of every variant to plan for. Default is 1")
 plan_parser.add_argument(
     "--extend",
@@ -194,7 +221,7 @@ plan_parser.add_argument(
     "--print",
     dest="print_specs",
     action="store_true",
-    help="Also print the expanded specification of every variant.",
+    help="Also print the expanded specification of every variant, as written, without --time-factor.",
 )
 
 schema_parser = argparse.ArgumentParser(

@@ -71,6 +71,15 @@ class TreatmentParams(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, use_attribute_docstrings=True)
 
+    def sped_up(self, factor: float) -> "TreatmentParams":
+        """
+        The params for a run whose timeline runs factor times faster, see oxn --time-factor
+
+        Override it in params that plan steps by real time, and divide those times by factor. Times of the SUE, such
+        as a network delay, stay. By default the params stay as they are.
+        """
+        return self
+
 
 class UncheckedParams(TreatmentParams):
     """Params of a spec that was loaded without checking its treatments, as oxn deploy and oxn teardown do"""

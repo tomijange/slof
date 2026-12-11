@@ -90,8 +90,8 @@ def write_schema(args):
 def plan_experiment(args):
     """Expand and validate a spec like a run would, and print its runs"""
     registry = TreatmentRegistry(Context(treatment_file_path=args.extend).load_treatment_file())
-    variants = load_variants(args.spec, treatments=registry, only=args.only)
-    print(describe_plan(args.spec, variants, times=args.times))
+    variants = load_variants(args.spec, treatments=registry, only=args.only, time_factor=args.time_factor)
+    print(describe_plan(args.spec, variants, times=args.times, time_factor=args.time_factor))
     if args.print_specs:
         print(expanded_specs(variants), end="")
 
@@ -105,6 +105,7 @@ def run_experiment(args):
         only=args.only,
         fail_fast=args.fail_fast,
         dashboard=args.dashboard,
+        time_factor=args.time_factor,
     )
     try:
         engine.load_experiment_specification()

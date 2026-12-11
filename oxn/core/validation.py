@@ -14,6 +14,7 @@ import yaml
 
 from oxn.common.errors import OxnException
 from oxn.core.matrix import MatrixError, Variant, expand
+from oxn.core.time_factor import speed_up
 from oxn.models.experiment_spec import (
     SPEC_DIR_CONTEXT_KEY,
     TREATMENTS_CONTEXT_KEY,
@@ -191,7 +192,7 @@ class ExperimentVariant:
     variant: Variant
     spec: ExperimentSpec
     raw: Dict[str, Any]
-    """The spec of the variant as read from YAML, with the placeholders filled in"""
+    """The spec of the variant as read from YAML, with the placeholders filled in. Not sped up by a time factor"""
 
 
 def load_variants(
@@ -199,12 +200,14 @@ def load_variants(
     treatments: TreatmentRegistry | None = None,
     check_treatments: bool = True,
     only: Sequence[str] = (),
+    time_factor: float = 1.0,
 ) -> List[ExperimentVariant]:
     """
     Read an experiment specification file, expand its matrix and validate every selected variant syntactically
 
     only holds selections like sampling=10.0, see matrix.expand. Validation stops at the first invalid variant
-    and names it. See validate_syntax for the other arguments.
+    and names it. A time_factor above 1 speeds up the run timeline of every variant, see time_factor.speed_up. See
+    validate_syntax for the other arguments.
     """
     raw = read_experiment_specification(path)
     if not isinstance(raw, dict):
@@ -221,7 +224,7 @@ def load_variants(
             if not variant.levels:
                 raise
             raise OxnException(message=f"Can't validate variant {variant.id} of {path}", explanation=e.explanation)
-        loaded.append(ExperimentVariant(variant=variant, spec=spec, raw=raw))
+        loaded.append(ExperimentVariant(variant=variant, spec=speed_up(spec, time_factor), raw=raw))
     return loaded
 
 

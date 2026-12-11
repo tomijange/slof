@@ -38,6 +38,28 @@ def time_string_to_seconds(time_string) -> float:
     return seconds
 
 
+UNITS_IN_MICROSECONDS = [("h", 3_600_000_000), ("m", 60_000_000), ("s", 1_000_000), ("ms", 1_000), ("us", 1)]
+"""The units scale_time_string writes, largest first"""
+
+
+def scale_time_string(value: str, factor: float) -> str:
+    """
+    A time string divided by factor, like 1m for 10m and 10, in whole microseconds
+
+    A time above 0 stays at least 1us, so it does not turn into 0. A time of 0 stays as written.
+    """
+    seconds = time_string_to_seconds(value)
+    if seconds == 0:
+        return value
+    rest = max(1, round(seconds * 1_000_000 / factor))
+    parts = []
+    for unit, size in UNITS_IN_MICROSECONDS:
+        count, rest = divmod(rest, size)
+        if count:
+            parts.append(f"{count}{unit}")
+    return "".join(parts)
+
+
 def to_milliseconds(seconds):
     """Convert seconds to milliseconds"""
     return seconds * 10**3

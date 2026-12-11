@@ -20,10 +20,13 @@ oxn experiments/test.yml --report reports/
 | `--timeout T` | How long to wait for the SUE to become ready, default `1m` |
 | `--keep-sue` | Skip teardown after the experiment |
 | `--dashboard` | Show the metric responses of every run live in Grafana. See [Live dashboard](#live-dashboard) |
+| `--time-factor N` | For development only: run the timeline of every run N times faster, default 1. See below |
 | `--loglevel LEVEL` | `debug`, `info`, `warning`, `error` or `critical`, default `info` |
 | `--logfile FILE` | Also write logs to a file |
 
 `oxn` exits with status 1 if a run failed or was interrupted.
+
+`--time-factor N` is meant for development only. It tries a spec in a fraction of its time, to check a new spec, treatment or cluster. After the spec is parsed, `oxn` divides every time on the timeline of a run by N: `loadgen.run_time`, `wait` and `duration` of treatments, `left_window` and `right_window` of responses, and the times treatments plan their steps by, such as `replay_over`, `evaluate_every` and `min_hold` of [`carbon_autoscale`](#carbon-aware-scaling). A run of 1 h with `--time-factor 10` takes 6 min of load. The times of the SUE stay, such as `delay_time` or a metrics export interval, and so do the `step` of responses, deployment timeouts and `--timeout`. The SUE itself does not run faster: rollouts and restarts take as long as before, so they fill a larger share of a short run. So the results of a sped-up run are not comparable to those of a full run. Use it to find errors, never for results you evaluate. The factor is recorded in the report and the store, see [Results](#results).
 
 `oxn plan <spec>` reads and checks a spec like a run would, without touching the cluster, and lists its runs with the load time:
 
@@ -36,7 +39,7 @@ experiments/recommendation_k8_sampling.yml: 8 variants x 2 runs = 16 runs, 18h40
 Every round runs each variant once, in this order, 2 rounds
 ```
 
-It takes `--only`, `--times` and `--extend` like a run. `--print` also prints the spec of every variant with its placeholders filled in.
+It takes `--only`, `--times`, `--time-factor` and `--extend` like a run. `--print` also prints the spec of every variant with its placeholders filled in, as written, without `--time-factor`.
 
 ### Live dashboard
 
@@ -465,10 +468,12 @@ class RevisionHistoryTreatment(KubernetesTreatment[RevisionParams]):
 
 A treatment can change the SUE more than once. `steps()` returns `TreatmentStep`s from `oxn/models/treatment.py`, each with an `offset` in seconds after the injection and a `target`. The runner calls `apply_step(step)` at each offset in the load stage, and `oxn` rejects such a treatment in the setup stage or with a `duration` shorter than its last step before the deploy. `steps()` should depend on the params alone, so that every run of a spec applies the same steps. `records()` returns a dataframe with a `timestamp` column in seconds, which the engine writes to the store under `treatment_<name>`.
 
+If the params of a treatment hold times on the timeline of the run, such as the times its steps are planned by, override `sped_up(factor)` in its params model and return a copy with those times divided by `factor`, with `scale_time_string` from `oxn/common/utils.py`. `--time-factor` calls it. By default params stay as they are, which is right for times of the SUE such as a delay.
+
 ## Results
 
-- **Report:** `reports/report_<timestamp>.yaml` holds, for each run, how every treatment and response interact, including the statistical test results, along with the load generation statistics. For a variant of a matrix, the run also lists its `variant` id and its `factors`, the level of every axis, for example `{sampling: 10.0, storage: elasticsearch}`. `oxn` writes the report after every run, so an interrupted series keeps the finished runs.
-- **Response data:** `store.h5` in the working directory holds the recorded data as dataframes, under `<experiment key>/<run id>/<response>`. The experiment key is the spec path as given to `oxn`, followed by the variant id in brackets for a spec with a matrix: `experiments/x.yml[sampling=10.0,storage=memory]`. Each dataframe carries the spec, variant, factors and run id in `store.get_storer(key).attrs.metadata`, so the evaluation can group runs by factor instead of by file name. Treatments that record what they did, such as `carbon_autoscale`, are stored next to the responses under `<experiment key>/<run id>/treatment_<name>`.
+- **Report:** `reports/report_<timestamp>.yaml` holds, for each run, how every treatment and response interact, including the statistical test results, along with the load generation statistics. For a variant of a matrix, the run also lists its `variant` id and its `factors`, the level of every axis, for example `{sampling: 10.0, storage: elasticsearch}`. With `--time-factor`, the report has `time_factor` at the top. `oxn` writes the report after every run, so an interrupted series keeps the finished runs.
+- **Response data:** `store.h5` in the working directory holds the recorded data as dataframes, under `<experiment key>/<run id>/<response>`. The experiment key is the spec path as given to `oxn`, followed by the variant id in brackets for a spec with a matrix: `experiments/x.yml[sampling=10.0,storage=memory]`. Each dataframe carries the spec, variant, factors, run id and `time_factor` in `store.get_storer(key).attrs.metadata`, so the evaluation can group runs by factor instead of by file name. Treatments that record what they did, such as `carbon_autoscale`, are stored next to the responses under `<experiment key>/<run id>/treatment_<name>`.
 - **Experiment hash:** the first eight hex digits of the SHA-256 of the experiment key. All runs of one spec, or of one variant, share it.
 
 Both are ignored by git.
