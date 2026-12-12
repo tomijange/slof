@@ -20,6 +20,7 @@ from oxn.core.validation import (
 )
 from oxn.models.experiment_spec import DeploymentDescription, HelmRelease, ImageBuild
 from oxn.orchestration.deployment import Deployment
+from oxn.tests.unit.spec_mocks import mock_database
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
@@ -351,8 +352,9 @@ class EngineOrderTest(unittest.TestCase):
         calls = mock.MagicMock()
         calls.generator.side_effect = KeyboardInterrupt
         calls.runner.return_value.treatments = {}
-        engine = Engine(configuration_path="spec.yml", report_path="reports/")
+        engine = Engine(configuration_path="spec.yml")
         engine.variants = single_variant()
+        mock_database(self)
         with (
             mock.patch(f"oxn.core.engine.{orchestrator_class}", calls.orchestrator),
             mock.patch("oxn.core.engine.LocustKubernetesLoadgenerator", calls.generator),
@@ -369,49 +371,60 @@ class EngineOrderTest(unittest.TestCase):
         self.assertLess(names.index("runner().apply_setup_treatments"), names.index("generator"))
 
 
-class EngineMissingResponseTest(unittest.TestCase):
-    def test_responses_without_data_are_neither_stored_nor_reported(self):
+class EngineStoreTest(unittest.TestCase):
+    def _run(self, runner):
+        engine = Engine(configuration_path="spec.yml")
+        engine.variants = single_variant()
+        database = mock_database(self)
+        with (
+            mock.patch("oxn.core.engine.KubernetesOrchestrator"),
+            mock.patch("oxn.core.engine.LocustKubernetesLoadgenerator") as generator,
+            mock.patch("oxn.core.engine.ExperimentRunner", return_value=runner),
+        ):
+            engine.run(runs=1, orchestration_timeout=1)
+        return database, generator.return_value
+
+    def test_responses_without_data_are_not_stored(self):
         captured = mock.MagicMock(data=mock.MagicMock(__len__=lambda _: 1))
         captured.name = "captured"
         missing = mock.MagicMock(data=None)
         missing.name = "missing"
         runner = mock.MagicMock()
-        runner.treatments = {"treatment": mock.MagicMock()}
+        runner.treatments = {}
         runner.observer.variables.return_value = {"captured": captured, "missing": missing}
-        engine = Engine(configuration_path="spec.yml", report_path="reports/")
-        engine.variants = single_variant()
-        engine.reporter = mock.MagicMock()
-        with (
-            mock.patch("oxn.core.engine.KubernetesOrchestrator"),
-            mock.patch("oxn.core.engine.LocustKubernetesLoadgenerator"),
-            mock.patch("oxn.core.engine.ExperimentRunner", return_value=runner),
-            mock.patch("oxn.core.engine.write_dataframe") as write_dataframe,
-        ):
-            engine.run(runs=1, orchestration_timeout=1)
-        self.assertEqual([c.kwargs["response_key"] for c in write_dataframe.call_args_list], ["captured"])
-        self.assertEqual([c.kwargs["response"] for c in engine.reporter.gather_interaction.call_args_list], [captured])
+        database, _ = self._run(runner)
+        self.assertEqual([c.args for c in database.write_response.call_args_list], [(1, captured)])
+        database.end_run.assert_called_once_with(1, "completed")
 
-    def test_the_records_of_treatments_are_stored_next_to_the_responses(self):
-        recording = mock.MagicMock()
+    def test_treatments_and_their_records_are_stored(self):
+        recording = mock.MagicMock(start=1.0, end=2.0, action="carbon_autoscale")
         recording.name = "carbon"
+        recording.params.model_dump.return_value = {"targets": []}
         recording.records.return_value = pd.DataFrame({"timestamp": [1.0], "replicas": [2]})
-        silent = mock.MagicMock()
+        silent = mock.MagicMock(start=1.0, end=None, action="empty")
+        silent.name = "empty"
+        silent.params.model_dump.return_value = {}
         silent.records.return_value = None
         runner = mock.MagicMock()
         runner.treatments = {"carbon": recording, "empty": silent}
+        runner.descriptions = {"carbon": mock.MagicMock(stage="load"), "empty": mock.MagicMock(stage="setup")}
         runner.observer.variables.return_value = {}
-        engine = Engine(configuration_path="spec.yml", report_path="reports/")
-        engine.variants = single_variant()
-        engine.reporter = mock.MagicMock()
-        with (
-            mock.patch("oxn.core.engine.KubernetesOrchestrator"),
-            mock.patch("oxn.core.engine.LocustKubernetesLoadgenerator"),
-            mock.patch("oxn.core.engine.ExperimentRunner", return_value=runner),
-            mock.patch("oxn.core.engine.write_dataframe") as write_dataframe,
-        ):
-            engine.run(runs=1, orchestration_timeout=1)
-        self.assertEqual([c.kwargs["response_key"] for c in write_dataframe.call_args_list], ["treatment_carbon"])
-        self.assertIs(write_dataframe.call_args.kwargs["dataframe"], recording.records.return_value)
+        database, _ = self._run(runner)
+        (run_id, rows), _ = database.write_treatments.call_args
+        self.assertEqual(run_id, 1)
+        self.assertEqual(
+            [(r["name"], r["action"], r["stage"], r["started_at"], r["ended_at"]) for r in rows],
+            [("carbon", "carbon_autoscale", "load", 1.0, 2.0), ("empty", "empty", "setup", 1.0, None)],
+        )
+        database.write_treatment_records.assert_called_once_with(1, "carbon", recording.records.return_value)
+
+    def test_the_load_times_and_request_statistics_are_stored(self):
+        runner = mock.MagicMock()
+        runner.treatments = {}
+        runner.observer.variables.return_value = {}
+        database, generator = self._run(runner)
+        database.set_load.assert_called_once_with(1, generator.loadgen_start_time, generator.loadgen_stop_time)
+        database.write_loadgen_stats.assert_called_once_with(1, generator.request_stats.return_value)
 
 
 class EnginePhaseTest(unittest.TestCase):
@@ -419,9 +432,9 @@ class EnginePhaseTest(unittest.TestCase):
         runner = mock.MagicMock()
         runner.treatments = {}
         runner.observer.variables.return_value = {}
-        engine = Engine(configuration_path="spec.yml", report_path="reports/", keep_sue=keep_sue, fail_fast=fail_fast)
+        engine = Engine(configuration_path="spec.yml", keep_sue=keep_sue, fail_fast=fail_fast)
         engine.variants = single_variant()
-        engine.reporter = mock.MagicMock()
+        mock_database(self)
         phases = []
         enter = engine._enter
         engine._enter = lambda phase: (phases.append(phase), enter(phase))
@@ -438,13 +451,13 @@ class EnginePhaseTest(unittest.TestCase):
         return engine, phases, orchestrator.return_value
 
     def test_a_new_engine_is_in_initialization(self):
-        self.assertIs(Engine(configuration_path="spec.yml", report_path="reports/").phase, Phase.INITIALIZATION)
+        self.assertIs(Engine(configuration_path="spec.yml").phase, Phase.INITIALIZATION)
 
     def test_a_run_passes_through_every_phase(self):
         engine, phases, orchestrator = self._run()
         self.assertEqual(
             phases,
-            [Phase.ORCHESTRATION, Phase.PREPARATION, Phase.LOAD, Phase.REPORTING, Phase.TEARDOWN, Phase.COMPLETED],
+            [Phase.ORCHESTRATION, Phase.PREPARATION, Phase.LOAD, Phase.STORING, Phase.TEARDOWN, Phase.COMPLETED],
         )
         orchestrator.teardown.assert_called_once()
 
@@ -474,7 +487,7 @@ class EnginePhaseTest(unittest.TestCase):
 
 class EngineTeardownTest(unittest.TestCase):
     def _teardown(self, phase, keep_sue=False):
-        engine = Engine(configuration_path="spec.yml", report_path="reports/")
+        engine = Engine(configuration_path="spec.yml")
         engine.generator = mock.MagicMock()
         engine.orchestrator = mock.MagicMock()
         engine.phase = phase
@@ -499,17 +512,17 @@ class EngineTeardownTest(unittest.TestCase):
         self.assertEqual(self._teardown(Phase.LOAD, keep_sue=True), (True, False))
 
     def test_a_successful_teardown_completes_the_run(self):
-        engine = Engine(configuration_path="spec.yml", report_path="reports/")
+        engine = Engine(configuration_path="spec.yml")
         engine.orchestrator = mock.MagicMock()
-        engine.phase = Phase.REPORTING
+        engine.phase = Phase.STORING
         engine.teardown()
         self.assertIs(engine.phase, Phase.COMPLETED)
 
     def test_a_failed_teardown_stays_in_the_teardown_phase(self):
-        engine = Engine(configuration_path="spec.yml", report_path="reports/")
+        engine = Engine(configuration_path="spec.yml")
         engine.orchestrator = mock.MagicMock()
         engine.orchestrator.teardown.side_effect = OxnException(message="teardown failed")
-        engine.phase = Phase.REPORTING
+        engine.phase = Phase.STORING
         with self.assertRaises(OxnException):
             engine.teardown()
         self.assertIs(engine.phase, Phase.TEARDOWN)

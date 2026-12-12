@@ -12,6 +12,10 @@
 | Locust files in the `oxn` process, with `target` | Imported, their user classes logged | Compiled, not run |
 | Locust files in the `oxn` process, without `target` | Imported and run | Unchanged |
 
+```{note}
+[Change 35](35-in-cluster-locust-only.md) removes Locust in the `oxn` process. Every spec needs `target`.
+```
+
 ## The image field
 
 **Now documented in:** [Locust](../tools/locust.md#own-image), [Experiments](../experiments.md#spec-structure)

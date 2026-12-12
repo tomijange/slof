@@ -17,6 +17,10 @@ In GOXN, the responses of a run are only visible after it ends, in `store.h5` an
 
 **Now documented in:** [Experiments](../experiments.md#live-dashboard)
 
+```{note}
+Since [change 34](34-sqlite-results.md), the title and Run panel name the run as `experiment 3 run 12`, and the uid is `oxn-run-` with a random key, because runs no longer have a random id.
+```
+
 `build_dashboard` in `oxn/observability/dashboard.py` turns the `ExperimentRunner` of a run into Grafana dashboard JSON. It reads the spec, variant, run id, experiment start and end and the treatments from the runner, so the dashboard has no model of its own:
 
 | Part | Built from |

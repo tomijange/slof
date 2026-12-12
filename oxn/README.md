@@ -20,6 +20,4 @@
 10. **Treatments**: 
 * `runner.py` applies the treatments in the stage and order of the spec, with their wait and duration, during the experiment run. 
 11. **Data Storage**: 
-* Experiment data is stored and retrieved using `store.py` for persistent storage. 
-12. **Reporting**: 
-* After the experiment, `report.py` compiles the results and generates a report. 
+* After each run, `storage/database.py` writes what it measured to a SQLite file. Evaluation happens outside `oxn`. 

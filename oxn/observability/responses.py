@@ -7,7 +7,6 @@ Implementations of Response Variables"""
 
 import datetime
 
-import numpy as np
 import pandas as pd
 
 import oxn.common.utils as utils
@@ -20,10 +19,6 @@ from oxn.observability.prometheus import Prometheus
 
 
 class MetricResponseVariable(ResponseVariable):
-    @property
-    def short_id(self) -> str:
-        return self.id[:8]
-
     def __init__(
         self,
         orchestrator: Orchestrator,
@@ -81,28 +76,6 @@ class MetricResponseVariable(ResponseVariable):
         """Return human-readable end timestamp"""
         return utils.humanize_utc_timestamp(self.end)
 
-    def label(
-        self,
-        treatment_start: float,
-        treatment_end: float,
-        label_column: str,
-        label: str,
-    ) -> None:
-        """
-        Label a Prometheus dataframe. Note that Prometheus returns timestamps in seconds as a float
-
-        """
-
-        if self.data is None:
-            raise PrometheusException(
-                message="Cannot label dataframe",
-                explanation="Dataframe is empty for response variable: " + self.name,
-            )
-
-        predicate = self.data["timestamp"].between(treatment_start, treatment_end)
-
-        self.data[label_column] = np.where(predicate, label, "NoTreatment")
-
     @staticmethod
     def _instant_query_to_df(json_data):
         """Returns a pandas dataframe from prometheus instant query json response"""
@@ -143,7 +116,7 @@ class MetricResponseVariable(ResponseVariable):
             results = json_data["data"]["result"]
             check = results[0]
             columns = list(check["metric"].keys())
-            columns += ["timestamp", metric_column_name, self.name]
+            columns += ["timestamp", metric_column_name]
             rows = []
             for result in results:
                 for timestamp, value in result["values"]:
@@ -153,7 +126,6 @@ class MetricResponseVariable(ResponseVariable):
                             **result["metric"],
                             "timestamp": timestamp,
                             metric_column_name: parsed_value,
-                            self.name: parsed_value,
                         }
                     )
             dataframe = pd.DataFrame(columns=columns, data=rows)
@@ -216,11 +188,6 @@ class TraceResponseVariable(ResponseVariable):
         )
 
     @property
-    def short_id(self) -> str:
-        """Truncated id"""
-        return self.id[:8]
-
-    @property
     def scaled_start_timestamp(self):
         """Scale the start timestamp to microseconds"""
         return utils.to_microseconds(self.start)
@@ -249,26 +216,6 @@ class TraceResponseVariable(ResponseVariable):
     def _jaeger_end_timestamp(self):
         """Return an end timestamp Jaeger accepts"""
         return int(self.scaled_end_timestamp)
-
-    def label(
-        self,
-        treatment_start: float,
-        treatment_end: float,
-        label_column: str,
-        label: str,
-    ) -> None:
-        """Label a dataframe containing Jaeger spans depending on the span start timestamp"""
-        if self.data is None:
-            raise JaegerException(
-                message="Cannot label dataframe",
-                explanation="Dataframe is empty for response variable: " + self.name,
-            )
-        scaled_treatment_start = utils.to_microseconds(treatment_start)
-        scaled_treatment_end = utils.to_microseconds(treatment_end)
-        predicate = (self.data["start_time"] >= scaled_treatment_start) & (
-            self.data["start_time"] <= scaled_treatment_end
-        )
-        self.data[label_column] = np.where(predicate, label, "NoTreatment")
 
     @staticmethod
     def _tabulate(trace_json) -> pd.DataFrame:

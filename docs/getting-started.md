@@ -50,11 +50,10 @@ It checks for `kubectl` and Helm, asks you to confirm the cluster and then goes 
 
 ## Run an experiment
 
-Run an experiment and write its report to `reports/`:
+Run an experiment. `oxn` stores what it measures in `oxn.sqlite` in the working directory, see [Results](experiments.md#results):
 
 ```bash
-mkdir -p reports
-oxn experiments/test.yml --report reports/
+oxn experiments/test.yml
 ```
 
 `oxn` deploys the SUE from the spec's `deployment` section before the run and removes it afterwards. See [Deployments](deployments.md).
@@ -95,7 +94,7 @@ The hook uses `.venv/` even when it is not activated, so commits from an editor 
 
 ## Type check
 
-ty checks the type hints in `oxn/` and `locust/`. It is in `requirements-dev.txt` and runs as the last step of `make lint`. To run it on its own, with the virtual environment active:
+ty checks the type hints in `oxn/`, `slof/` and `locust/`. It is in `requirements-dev.txt` and runs as the last step of `make lint`. To run it on its own, with the virtual environment active:
 
 ```bash
 ty check

@@ -33,7 +33,7 @@ PLACEHOLDER_PATTERN = r"\$\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_-]+)*)\s
 """A placeholder like ${{ storage.values }}, also valid as a JavaScript regex for the JSON schema"""
 AXIS_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]*$"
 LEVEL_PATTERN = r"^[A-Za-z0-9_.+-]+$"
-"""Level names end up in store keys and on the command line, so they stay free of /, spaces and separators"""
+"""Level names end up in variant ids and on the command line, so they stay free of /, spaces and separators"""
 
 _PLACEHOLDER = re.compile(PLACEHOLDER_PATTERN)
 _SCALARS = (str, int, float, bool)
@@ -97,10 +97,6 @@ class Variant:
         return {
             axis: self.values[axis] if _text(self.values[axis]) == name else name for axis, name in self.levels.items()
         }
-
-    def key(self, spec_path: str) -> str:
-        """The experiment key of the variant: the spec path, followed by the variant id in brackets"""
-        return f"{spec_path}[{self.id}]" if self.levels else spec_path
 
 
 def expand(raw: Dict[str, Any], only: Sequence[str] = ()) -> List[Tuple[Variant, Dict[str, Any]]]:

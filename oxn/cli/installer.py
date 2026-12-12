@@ -251,5 +251,4 @@ class Installer:
         if not all(outcome in ("ready", "installed") for outcome in outcomes.values()):
             return
         print("\nThe cluster is ready. Run an experiment; its spec deploys the SUE and removes it afterwards:")
-        print("  mkdir -p reports")
-        print("  oxn experiments/test.yml --report reports/")
+        print("  oxn experiments/test.yml")

@@ -25,6 +25,10 @@ This change reworks parts of the engine and runner from GOXN without new feature
 
 **Now documented in:** [Architecture: phases and cleanup](../architecture.md#phases-and-cleanup)
 
+```{note}
+[Change 34](34-sqlite-results.md) renames `reporting` to `storing`. The phase only stores, there is no report.
+```
+
 `Engine.run` moves through these phases in each run:
 
 | Phase | Starts | SUE may be deployed | Load generator may be running |
@@ -96,6 +100,10 @@ The treatment classes moved from `oxn/core/treatments.py` to the new `oxn/treatm
 ## Experiment key
 
 **Now documented in:** [Experiments: results](../experiments.md#results)
+
+```{note}
+[Change 34](34-sqlite-results.md) removes the experiment key and its hash. Experiments and runs have integer ids in the database, and the `experiment` row keeps the spec text.
+```
 
 `ExperimentRunner._compute_hash` is meant to hash the spec path. In GOXN it overwrote the encoded path with an empty `hashlib.sha256()` before using it, so every spec got the hash of nothing. The report's `experiment_key`, the first eight hex digits of that hash, was `e3b0c442` for every experiment. The hash now includes the path. Without a spec path, `hash` is `None` and so is `short_hash`. In GOXN, `hash` was never set in that case, and `short_hash` raised `AttributeError`.
 

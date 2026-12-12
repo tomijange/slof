@@ -1,12 +1,13 @@
+import ast
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 import yaml
 
-from locust import HttpUser
 from oxn.common.errors import LocustException, OxnException
 from oxn.common.settings import LOCUST_IMAGE
 from oxn.core.runner import ExperimentRunner
@@ -372,13 +373,16 @@ class LocustManifestTest(unittest.TestCase):
 
     def test_the_user_classes_of_the_shipped_files_have_distinct_names(self):
         # locust stops with "Duplicate user class names" otherwise
+        # read without importing: oxn does not import Locust, whose import patches the standard library with gevent
         names = []
         for locust_file in self.generator.locust_files or []:
-            module = self.generator._load_locust_file(locust_file.path)
+            with open(locust_file.path) as fp:
+                tree = ast.parse(fp.read())
             names += [
-                n
-                for n, c in vars(module).items()
-                if isinstance(c, type) and issubclass(c, HttpUser) and c is not HttpUser
+                node.name
+                for node in tree.body
+                if isinstance(node, ast.ClassDef)
+                and any(isinstance(base, ast.Name) and base.id.endswith("User") for base in node.bases)
             ]
         self.assertEqual(sorted(names), ["BasicInteractionUser", "OtelDemoUser"])
 
@@ -390,7 +394,9 @@ class LocustMetricsTest(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("oxn_metrics", METRICS_FILE)
         assert spec is not None and spec.loader is not None
         self.metrics = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.metrics)
+        # the module runs in the pods, importing Locust here would patch the standard library of the tests with gevent
+        with mock.patch.dict(sys.modules, {"locust": mock.MagicMock()}):
+            spec.loader.exec_module(self.metrics)
 
     def test_the_histogram_counts_requests_up_to_each_edge(self):
         entry = mock.Mock(num_requests=4, num_failures=1, total_response_time=1270.0)

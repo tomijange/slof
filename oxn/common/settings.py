@@ -1,12 +1,12 @@
 """
 Purpose: Defines configuration constants.
-Functionality: Contains static settings like storage file names.
+Functionality: Contains static settings like the default database file.
 Connection: Referenced throughout the application for consistent configuration values.
 
 """
 
-STORAGE_NAME = "store.h5"
-TRIE_NAME = "trie.pickle"
+DEFAULT_DATABASE = "oxn.sqlite"
+"""The SQLite file runs are stored in without --db, in the working directory"""
 PROMETHEUS_PORT = 9090
 """The port of the HTTP API of every Prometheus oxn reads from"""
 JAEGER_PORT = 16686
@@ -14,4 +14,4 @@ JAEGER_PORT = 16686
 GRAFANA_PORT = 80
 """The port of the Grafana service"""
 LOCUST_IMAGE = "locustio/locust:2.37.9"
-"""The image of the in-cluster Locust, the version requirements.txt pins for oxn"""
+"""The image of the in-cluster Locust, the version requirements-dev.txt pins to type check the locust files"""

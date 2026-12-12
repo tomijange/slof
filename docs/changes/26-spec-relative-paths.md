@@ -47,5 +47,5 @@ Every spec in `experiments/` and the examples in the docs and in the docstring o
 | Limitation | Status |
 |---|---|
 | `oxn setup` reads `deployments/` from the working directory and still has to run from the repository root. | Open |
-| The experiment key in `store.h5` hashes the spec path as given to `oxn`, so the same spec started from another folder is stored under another key. | Open, unchanged from [change 16](16-refactorings.md#experiment-key) |
-| Paths in `--extend` and `--report` stay relative to the working directory, as they come from the command line. | By design |
+| The experiment key in `store.h5` hashes the spec path as given to `oxn`, so the same spec started from another folder is stored under another key. | Fixed in [change 34](34-sqlite-results.md#identifiers), which stores the absolute spec path and the spec text |
+| Paths in `--extend` and `--report` stay relative to the working directory, as they come from the command line. | By design. [Change 34](34-sqlite-results.md) replaces `--report` with `--db`, which works the same way |

@@ -76,6 +76,10 @@ When the runner builds the treatments, before the deploy, it rejects a treatment
 
 **Now documented in:** [Experiments](../experiments.md#results), [Architecture](../architecture.md#one-experiment-run)
 
+```{note}
+Since [change 34](34-sqlite-results.md), records go to the `treatment_record` table of the database, with the `timestamp` as a column and the other columns as JSON.
+```
+
 `Treatment.records()` returns `None` by default. After the responses, the engine writes the records of every treatment that has some to the store, under `treatment_<name>` and with the metadata of the run. `carbon_autoscale` records one row per evaluation and target until the treatment ended, indexed by its planned time like a metric response: `timestamp`, `target`, `trace_time`, `intensity`, `wanted_band`, `band`, `change`, `replicas`, `cpu_request`, `cpu_limit`, `memory_request`, `memory_limit`, and `applied_at` and `ready_at` for a change.
 
 **Why.** Emissions are the energy of the SUE times the intensity of the grid at the same time. Kepler records the energy per container, and the records give the intensity and the state of every target on the same time axis, together with how long each change took to roll out.

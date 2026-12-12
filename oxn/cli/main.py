@@ -99,7 +99,7 @@ def plan_experiment(args):
 def run_experiment(args):
     engine = Engine(
         configuration_path=args.spec,
-        report_path=args.report,
+        database_path=args.database,
         treatment_file=args.extend,
         keep_sue=args.keep_sue,
         only=args.only,

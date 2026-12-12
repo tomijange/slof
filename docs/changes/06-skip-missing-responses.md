@@ -16,6 +16,10 @@ In GOXN, one response without data crashed the run at the very end. By then the 
 
 **Now documented in:** [Experiments: results](../experiments.md#results)
 
+```{note}
+[Change 34](34-sqlite-results.md) replaces `store.h5` and the report with a SQLite database. A response without data has no rows there.
+```
+
 When the observer cannot capture a response, it logs a warning, with the stack trace at debug level. The response then has no data, and two places skip it:
 
 - `ExperimentRunner` does not label it with the treatment windows.

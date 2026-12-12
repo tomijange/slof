@@ -1,5 +1,9 @@
 """Library of mocks used by the tests"""
 
+import itertools
+import unittest
+from unittest import mock
+
 experiment_spec_mock = """
     experiment:
       version: 0.0.1
@@ -34,6 +38,7 @@ experiment_spec_mock = """
         include: [otelcol]
       loadgen:
         run_time: 20s
+        target: {name: frontend-proxy, namespace: system-under-evaluation, port: 8080}
     """
 metric_rvar_description_mock = {
     "some_prometheus_metric": {
@@ -60,6 +65,7 @@ experiment:
     exclude: [loadgenerator]
   loadgen:
     run_time: 30s
+    target: {name: frontend-proxy, namespace: system-under-evaluation, port: 8080}
     tasks:
     - { endpoint: /, verb: get, weight: 1, params: { } }
     - { endpoint: /api/products/0PUK6V6EV0, verb: get, weight: 1, params: { } }
@@ -99,3 +105,12 @@ experiment:
     locust_files: [{path: locust/locust_basic_interaction.py}]
     target: {name: frontend-proxy, namespace: system-under-evaluation, port: 8080}
 """
+
+
+def mock_database(test: unittest.TestCase) -> mock.MagicMock:
+    """Replace the database of the engine for the rest of a test, so no SQLite file is written. Runs get ids 1, 2, ..."""
+    patcher = mock.patch("oxn.core.engine.Database")
+    database = patcher.start().return_value
+    test.addCleanup(patcher.stop)
+    database.start_run.side_effect = itertools.count(1)
+    return database

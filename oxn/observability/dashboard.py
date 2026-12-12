@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
@@ -79,9 +80,14 @@ def build_datasource(service: PrometheusService, url: str) -> Dict[str, Any]:
     }
 
 
-def dashboard_uid(run_id: str) -> str:
+def dashboard_uid(key: str) -> str:
     """The uid of the dashboard of a run, at most 40 characters as Grafana requires"""
-    return f"oxn-run-{run_id[:16]}"
+    return f"oxn-run-{key[:16]}"
+
+
+def run_label(runner: "ExperimentRunner") -> str:
+    """Like experiment 3 run 12, the ids of the run in the database"""
+    return f"experiment {runner.experiment_id} run {runner.run_id}"
 
 
 def _iso(timestamp: float) -> str:
@@ -145,7 +151,7 @@ def started_treatments(runner: "ExperimentRunner") -> List[Treatment]:
 def _summary(runner: "ExperimentRunner", treatments: Sequence[Treatment], live: bool) -> str:
     """The markdown of the text panel at the top"""
     assert runner.experiment_start is not None
-    lines = [f"**Spec** `{runner.config_filename}` · **run** `{runner.short_id}`"]
+    lines = [f"**Spec** `{runner.config_filename}` · **{run_label(runner)}**"]
     if runner.variant.levels:
         lines.append("**Variant** " + ", ".join(f"`{axis}={level}`" for axis, level in runner.variant.levels.items()))
     status = f"load ended {_iso(runner.experiment_end)}" if runner.experiment_end is not None else "load running"
@@ -197,11 +203,11 @@ def observed_until(runner: "ExperimentRunner") -> Optional[float]:
     return runner.experiment_end + _windows(runner.config)[1]
 
 
-def build_dashboard(runner: "ExperimentRunner", pinned_at: Optional[float] = None) -> Dict[str, Any]:
+def build_dashboard(runner: "ExperimentRunner", key: str, pinned_at: Optional[float] = None) -> Dict[str, Any]:
     """
     The Grafana dashboard of a run: a summary, one panel per metric response and a marker per treatment
 
-    It starts at the longest left window before the experiment start. Unless pinned_at is given, the dashboard is
+    key makes its uid unique. It starts at the longest left window before the experiment start. Unless pinned_at is given, the dashboard is
     live: it refreshes itself and ends at now, or once the load ended, at the end of the longest right window.
     A pinned dashboard ends at pinned_at and does not refresh.
     """
@@ -215,7 +221,7 @@ def build_dashboard(runner: "ExperimentRunner", pinned_at: Optional[float] = Non
     time_range = {"from": _iso(runner.experiment_start - left), "to": "now" if end is None else _iso(end)}
     name = os.path.splitext(os.path.basename(runner.config_filename or "experiment"))[0]
     variant = runner.variant
-    title = f"{name} · {variant.id} · {runner.short_id}" if variant.levels else f"{name} · {runner.short_id}"
+    title = " · ".join([name] + ([variant.id] if variant.levels else []) + [run_label(runner)])
     treatments = started_treatments(runner)
     panels: List[Dict[str, Any]] = [
         {
@@ -237,7 +243,7 @@ def build_dashboard(runner: "ExperimentRunner", pinned_at: Optional[float] = Non
     marker_service = services.get(MARKER_TARGET, spec.experiment.services.prometheus[0])
     marker_source = {"type": "prometheus", "uid": datasource_uid(marker_service)}
     return {
-        "uid": dashboard_uid(runner.id),
+        "uid": dashboard_uid(key),
         "title": title,
         "tags": ["oxn", name] + [f"{axis}={level}" for axis, level in variant.levels.items()],
         "timezone": "utc",
@@ -251,10 +257,10 @@ def build_dashboard(runner: "ExperimentRunner", pinned_at: Optional[float] = Non
     }
 
 
-def _labels(kind: str, run_id: Optional[str] = None) -> Dict[str, str]:
+def _labels(kind: str, key: Optional[str] = None) -> Dict[str, str]:
     labels = {"app.kubernetes.io/managed-by": "oxn", "oxn/kind": kind}
-    if run_id is not None:
-        labels["oxn/run"] = run_id[:8]
+    if key is not None:
+        labels["oxn/run"] = key
     return labels
 
 
@@ -279,14 +285,19 @@ class RunDashboard:
         """True once start() found Grafana. Without it, nothing is written, so the run is not slowed down by failed calls"""
         self.pinned_at: Optional[float] = None
         """The end of the time range once the dashboard is pinned, None while it is live"""
+        self.key = uuid.uuid4().hex[:8]
+        """
+        Names the dashboard in Grafana. The ids of the run are only unique in one database, and several databases
+        can write dashboards to the same Grafana
+        """
 
     @property
     def configmap_name(self) -> str:
-        return f"oxn-dashboard-{self.runner.short_id}"
+        return f"oxn-dashboard-{self.key}"
 
     @property
     def uid(self) -> str:
-        return dashboard_uid(self.runner.id)
+        return dashboard_uid(self.key)
 
     def start(self) -> None:
         """Provision the datasources and publish the live dashboard"""
@@ -321,7 +332,7 @@ class RunDashboard:
         self.update()
         if self.enabled:
             logger.info(
-                f"Live dashboard of run {self.runner.short_id}: kubectl port-forward -n {grafana.namespace} "
+                f"Live dashboard of {run_label(self.runner)}: kubectl port-forward -n {grafana.namespace} "
                 f"svc/{grafana.name} 3000:{GRAFANA_PORT}, then open http://localhost:3000/d/{self.uid}"
             )
 
@@ -331,9 +342,9 @@ class RunDashboard:
             return
         self._apply(
             name=self.configmap_name,
-            labels={DASHBOARD_LABEL: "1", **_labels("dashboard", self.runner.id)},
+            labels={DASHBOARD_LABEL: "1", **_labels("dashboard", self.key)},
             key=f"{self.uid}.json",
-            content=json.dumps(build_dashboard(self.runner, pinned_at=self.pinned_at), indent=1),
+            content=json.dumps(build_dashboard(self.runner, self.key, pinned_at=self.pinned_at), indent=1),
         )
 
     def finish(self) -> None:
@@ -348,7 +359,7 @@ class RunDashboard:
         self.pinned_at = until if until is not None else utc_timestamp()
         self.update()
         if self.enabled:
-            logger.info(f"Pinned dashboard {self.uid} of run {self.runner.short_id}")
+            logger.info(f"Pinned dashboard {self.uid} of {run_label(self.runner)}")
 
     def _apply(self, name: str, labels: Dict[str, str], key: str, content: str) -> None:
         if not self.enabled:

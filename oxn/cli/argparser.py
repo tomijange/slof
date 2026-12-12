@@ -7,6 +7,7 @@ Connection: Used by main.py to parse and validate input arguments.
 import argparse
 import os
 
+from oxn.common.settings import DEFAULT_DATABASE
 from oxn.common.utils import time_string_to_seconds
 
 DEFAULT_SCHEMA_PATH = "schema.json"
@@ -106,10 +107,12 @@ parser.add_argument(
     help="Run every variant of the experiment n times, one round of all variants after the other. Default is 1",
 )
 parser.add_argument(
-    "--report",
-    dest="report",
+    "--db",
+    dest="database",
+    default=DEFAULT_DATABASE,
     type=str,
-    help="Create an experiment report in the specified directory. Make sure that the directory exists. The report will be named report_<timestamp>.yaml",
+    help=f"SQLite file to store the experiment and its runs in. Created if it does not exist, appended to otherwise. "
+    f"Default is {DEFAULT_DATABASE}",
 )
 parser.add_argument(
     "--randomize-variants",

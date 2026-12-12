@@ -5,13 +5,12 @@ An experiment is a YAML file that defines what to measure (responses), what to c
 ## Running an experiment
 
 ```bash
-mkdir -p reports
-oxn experiments/test.yml --report reports/
+oxn experiments/test.yml
 ```
 
 | Option | Purpose |
 |---|---|
-| `--report DIR` | Directory for `report_<timestamp>.yaml`. It must exist. The engine needs this option even though `--help` lists it as optional. |
+| `--db FILE` | SQLite file to store the experiment and its runs in, default `oxn.sqlite`. Created if it does not exist, appended to otherwise. See [Results](#results) |
 | `--times N` | Run every variant of the experiment N times, default 1. See [Running a matrix](#running-a-matrix) |
 | `--only AXIS=LEVEL` | Only run the variants of the [matrix](#matrix) with this level. Repeatable |
 | `--randomize-variants` | Run the variants in a new random order in every round |
@@ -26,7 +25,7 @@ oxn experiments/test.yml --report reports/
 
 `oxn` exits with status 1 if a run failed or was interrupted.
 
-`--time-factor N` is meant for development only. It tries a spec in a fraction of its time, to check a new spec, treatment or cluster. After the spec is parsed, `oxn` divides every time on the timeline of a run by N: `loadgen.run_time`, `wait` and `duration` of treatments, `left_window` and `right_window` of responses, and the times treatments plan their steps by, such as `replay_over`, `evaluate_every` and `min_hold` of [`carbon_autoscale`](#carbon-aware-scaling). A run of 1 h with `--time-factor 10` takes 6 min of load. The times of the SUE stay, such as `delay_time` or a metrics export interval, and so do the `step` of responses, deployment timeouts and `--timeout`. The SUE itself does not run faster: rollouts and restarts take as long as before, so they fill a larger share of a short run. So the results of a sped-up run are not comparable to those of a full run. Use it to find errors, never for results you evaluate. The factor is recorded in the report and the store, see [Results](#results).
+`--time-factor N` is meant for development only. It tries a spec in a fraction of its time, to check a new spec, treatment or cluster. After the spec is parsed, `oxn` divides every time on the timeline of a run by N: `loadgen.run_time`, `wait` and `duration` of treatments, `left_window` and `right_window` of responses, and the times treatments plan their steps by, such as `replay_over`, `evaluate_every` and `min_hold` of [`carbon_autoscale`](#carbon-aware-scaling). A run of 1 h with `--time-factor 10` takes 6 min of load. The times of the SUE stay, such as `delay_time` or a metrics export interval, and so do the `step` of responses, deployment timeouts and `--timeout`. The SUE itself does not run faster: rollouts and restarts take as long as before, so they fill a larger share of a short run. So the results of a sped-up run are not comparable to those of a full run. Use it to find errors, never for results you evaluate. The factor is recorded with the experiment in the database, see [Results](#results).
 
 `oxn plan <spec>` reads and checks a spec like a run would, without touching the cluster, and lists its runs with the load time:
 
@@ -46,7 +45,7 @@ It takes `--only`, `--times`, `--time-factor` and `--extend` like a run. `--prin
 With `--dashboard`, every run gets its own dashboard in the Grafana that the spec names in `services.grafana`, for `oxn setup` the [Grafana](tools/grafana.md) of kube-prometheus-stack. Without that entry, `oxn` warns and runs without a dashboard. When the load starts, `oxn` logs how to open it:
 
 ```text
-Live dashboard of run 3f9a1c2e: kubectl port-forward -n oxn-external-monitoring svc/kube-prometheus-grafana 3000:80, then open http://localhost:3000/d/oxn-run-3f9a1c2e...
+Live dashboard of experiment 3 run 12: kubectl port-forward -n oxn-external-monitoring svc/kube-prometheus-grafana 3000:80, then open http://localhost:3000/d/oxn-run-3f9a1c2e
 ```
 
 | Part | Content |
@@ -54,9 +53,9 @@ Live dashboard of run 3f9a1c2e: kubectl port-forward -n oxn-external-monitoring 
 | Run panel | Spec, run, variant, start and the treatments with their start and end |
 | One panel per metric response | Its `metric_name` and `labels`, on the Prometheus of its `target`, at its `step` |
 | Treatment markers | A band per treatment from its start to its end, which grows while it runs |
-| Title and tags | `<spec> · <variant> · <run>`, tagged `oxn`, the spec name and every `axis=level`, so Grafana's search filters by variant |
+| Title and tags | `<spec> · <variant> · experiment <id> run <id>`, tagged `oxn`, the spec name and every `axis=level`, so Grafana's search filters by variant |
 
-The dashboard starts at the longest `left_window` before the load. While the run lasts, it refreshes every 10 s and ends at now, and once the load ended, at the end of the longest `right_window`. When the responses are observed, it is pinned to that window, the one `oxn` stores, and stops refreshing. A failed or interrupted run is pinned when it is torn down. Trace responses are listed in the Run panel, not plotted.
+The dashboard starts at the longest `left_window` before the load. While the run lasts, it refreshes every 10 s and ends at now, and once the load ended, at the end of the longest `right_window`. When the responses are observed, it is pinned to that window, the one `oxn` stores, and stops refreshing. A failed or interrupted run is pinned when it is torn down. Trace responses are listed in the Run panel, not plotted. The uid of a dashboard is random, `oxn-run-` and 8 hex digits, because the ids of a run are only unique within one database file.
 
 The dashboards stay after the run. Remove them with:
 
@@ -126,7 +125,7 @@ experiment:
 - **`services`** names the Jaeger and Prometheus services. `target` picks the Prometheus a response reads from: `oxn` for the external stack, `sue` for the one inside the SUE.
 - **`responses`** are the values to record. `left_window` and `right_window` set how far the observation extends before and after a treatment.
 - **`treatments`** run in the listed order. Each one has a name, an `action`, `params` and when it runs, see [Treatments](#treatments).
-- **`loadgen`** configures [Locust](tools/locust.md). With `target` set, `oxn` runs Locust inside the cluster, in `locustio/locust:2.37.9` or the image in `image`, see [Own image](tools/locust.md#own-image).
+- **`loadgen`** configures [Locust](tools/locust.md). `target` is required: the service the load goes to. `oxn` runs Locust inside the cluster, in `locustio/locust:2.37.9` or the image in `image`, see [Own image](tools/locust.md#own-image).
 
 ## Matrix
 
@@ -275,7 +274,7 @@ When the last load treatment is done, `oxn` cleans every treatment still in plac
 
 `wait` and `duration` count from when `inject` returns. `scale_deployment`, `deployment_image`, `deployment_resources`, `kubernetes_otel_metrics_interval` and `security_context_kubernetes` return when the rollout is done: every replica runs the new state and is available. They fail after 300 seconds and add a message to the run. `kubernetes_kill` picks the pods it kills when it is injected, from the ones running then, so it sees the replicas of an earlier scale step.
 
-Each treatment gets a column in the response data that marks the time from its injection until it is cleaned, see [Experiment design](experiment-design.md#windows-and-labels).
+`oxn` stores when each treatment was injected and when it was cleaned, see [Experiment design](experiment-design.md#windows-and-treatment-times).
 
 ### Built-in treatments
 
@@ -405,7 +404,7 @@ treatments:
 
 The treatment runs in the load stage only. Set `duration` to `replay_over` to give every target its replicas and resources from before when the replay ends. If `inject` cannot read the state of every target, the treatment changes nothing. Without `duration`, the last band stays until the load ends. A `duration` shorter than the last step stops the run before the deploy.
 
-The treatment writes one row per evaluation and target to the store, under `treatment_<name>`, see [Results](#results): the planned `timestamp`, the `target` label, `trace_time` in seconds into the window, `intensity`, the `wanted_band` of the policy and the `band` in place after `min_hold`, whether it `change`d, the `replicas`, `cpu_request`, `cpu_limit`, `memory_request` and `memory_limit` the target runs with in the band, and for a change `applied_at`, when the step started, and `ready_at`, when the target was in place. To estimate emissions, multiply the energy responses of [Kepler](tools/kepler.md) by the `intensity` at their time. With a replay faster than real time, these are relative numbers to compare policies, not the emissions of a real day.
+The treatment writes one record per evaluation and target to the `treatment_record` table, see [Results](#results): the planned `timestamp`, the `target` label, `trace_time` in seconds into the window, `intensity`, the `wanted_band` of the policy and the `band` in place after `min_hold`, whether it `change`d, the `replicas`, `cpu_request`, `cpu_limit`, `memory_request` and `memory_limit` the target runs with in the band, and for a change `applied_at`, when the step started, and `ready_at`, when the target was in place. To estimate emissions, multiply the energy responses of [Kepler](tools/kepler.md) by the `intensity` at their time. With a replay faster than real time, these are relative numbers to compare policies, not the emissions of a real day.
 
 ### Own treatments
 
@@ -466,14 +465,66 @@ class RevisionHistoryTreatment(KubernetesTreatment[RevisionParams]):
 
 ### Steps and records of own treatments
 
-A treatment can change the SUE more than once. `steps()` returns `TreatmentStep`s from `oxn/models/treatment.py`, each with an `offset` in seconds after the injection and a `target`. The runner calls `apply_step(step)` at each offset in the load stage, and `oxn` rejects such a treatment in the setup stage or with a `duration` shorter than its last step before the deploy. `steps()` should depend on the params alone, so that every run of a spec applies the same steps. `records()` returns a dataframe with a `timestamp` column in seconds, which the engine writes to the store under `treatment_<name>`.
+A treatment can change the SUE more than once. `steps()` returns `TreatmentStep`s from `oxn/models/treatment.py`, each with an `offset` in seconds after the injection and a `target`. The runner calls `apply_step(step)` at each offset in the load stage, and `oxn` rejects such a treatment in the setup stage or with a `duration` shorter than its last step before the deploy. `steps()` should depend on the params alone, so that every run of a spec applies the same steps. `records()` returns a dataframe with a `timestamp` column in seconds, which the engine writes to the `treatment_record` table, see [Results](#results).
 
 If the params of a treatment hold times on the timeline of the run, such as the times its steps are planned by, override `sped_up(factor)` in its params model and return a copy with those times divided by `factor`, with `scale_time_string` from `oxn/common/utils.py`. `--time-factor` calls it. By default params stay as they are, which is right for times of the SUE such as a delay.
 
 ## Results
 
-- **Report:** `reports/report_<timestamp>.yaml` holds, for each run, how every treatment and response interact, including the statistical test results, along with the load generation statistics. For a variant of a matrix, the run also lists its `variant` id and its `factors`, the level of every axis, for example `{sampling: 10.0, storage: elasticsearch}`. With `--time-factor`, the report has `time_factor` at the top. `oxn` writes the report after every run, so an interrupted series keeps the finished runs.
-- **Response data:** `store.h5` in the working directory holds the recorded data as dataframes, under `<experiment key>/<run id>/<response>`. The experiment key is the spec path as given to `oxn`, followed by the variant id in brackets for a spec with a matrix: `experiments/x.yml[sampling=10.0,storage=memory]`. Each dataframe carries the spec, variant, factors, run id and `time_factor` in `store.get_storer(key).attrs.metadata`, so the evaluation can group runs by factor instead of by file name. Treatments that record what they did, such as `carbon_autoscale`, are stored next to the responses under `<experiment key>/<run id>/treatment_<name>`.
-- **Experiment hash:** the first eight hex digits of the SHA-256 of the experiment key. All runs of one spec, or of one variant, share it.
+`oxn` only measures. It writes what a run measured to a SQLite file, `oxn.sqlite` in the working directory or the file given with `--db`, and leaves the evaluation to other tools. The file is created on the first run and appended to afterwards, so one file can hold many experiments. Files ending in `.sqlite` are ignored by git.
 
-Both are ignored by git.
+An **experiment** is one call of `oxn <spec>`. A **run** is one execution of one variant in it. SQLite numbers both, so `experiment 3 run 12` names a run in one file. The log and the [live dashboard](#live-dashboard) show these ids. Every table of measured data has a `run_id`.
+
+The tables are SQLAlchemy models in the `slof` package, `slof/models.py`, which installs with `oxn`. Evaluation code reads them through these models, see [Reading results](#reading-results). The model names are in brackets.
+
+| Table | One row per | Columns |
+|---|---|---|
+| `experiment` (`Experiment`) | Call of `oxn <spec>` | `id`, `spec_path` (absolute), `spec_yaml` (the text of the spec file), `runs_per_variant` (`--times`), `only` (JSON list of `--only`), `time_factor`, `started_at`, `ended_at` |
+| `run` (`Run`) | Run of a variant | `id`, `experiment_id`, `number` (place in the schedule, from 1), `repetition` (round, from 1), `variant` (like `sampling=10.0,storage=memory`, empty without a matrix), `factors` (JSON, the level of every axis), `status`, `phase` and `error` of a failed run, `started_at`, `ended_at`, `load_start` and `load_end` (when Locust started and stopped) |
+| `treatment` (`Treatment`) | Treatment of a run | `run_id`, `name`, `action`, `stage`, `params` (JSON), `started_at` (injected), `ended_at` (cleaned, empty if it was not) |
+| `treatment_record` (`TreatmentRecord`) | Record of a treatment, such as one evaluation of `carbon_autoscale` | `id`, `run_id`, `treatment_name`, `timestamp`, `data` (JSON of the other columns of `records()`) |
+| `response` (`Response`) | Captured response of a run | `run_id`, `name`, `type` (`metric` or `trace`), `observed_from` and `observed_to` (the window), `rows` |
+| `metric_sample` (`MetricSample`) | Value of a metric response | `id`, `run_id`, `response_name`, `timestamp`, `value`, `labels` (JSON of the Prometheus labels) |
+| `span` (`Span`) | Span of a trace response | `id`, `run_id`, `response_name`, `trace_id`, `span_id`, `operation`, `service`, `start_us`, `duration_us` |
+| `loadgen_stat` (`LoadgenStat`) | Endpoint and method of the load | `id`, `run_id`, `method`, `name`, `requests`, `failures`, `avg_response_time`, `min_response_time`, `max_response_time`, `median_response_time` in milliseconds. The in-cluster Locust adds its total as `Aggregated` |
+
+Times are UTC unix timestamps in seconds, except the microseconds of spans. `status` is `running` while a run runs, then `completed`, `failed` or `interrupted` (ctrl-c or an error `oxn` did not expect). A run that `oxn` could not end, for example because the process was killed, stays `running`. A response without data has no row in `response`. The engine writes each table as soon as it has the data, so an interrupted series keeps the runs it finished.
+
+`metric_sample` and `span` refer to their row in `response` by `run_id` and `response_name`, and `treatment_record` to its row in `treatment` by `run_id` and `treatment_name`. SQLite checks these foreign keys.
+
+### Reading results
+
+`slof.connect` opens a database. With `read_only=True`, the file has to exist and cannot be changed. The `slof` package does not import `oxn`, so it brings no engine, treatments or Kubernetes client into a notebook. The relationships of the models load lazily, which suits a few runs:
+
+```python
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from slof import connect
+from slof.models import Run, RunStatus
+
+engine = connect("oxn.sqlite", read_only=True)
+with Session(engine) as session:
+    for run in session.scalars(select(Run).where(Run.experiment_id == 3, Run.status == RunStatus.COMPLETED)):
+        energy = next(r for r in run.responses if r.name == "energy")
+        print(run.variant, run.factors, len(energy.samples), [t.name for t in run.treatments])
+```
+
+For many samples or spans, let pandas run the query. The mean of a metric response per variant over the completed runs of experiment 3:
+
+```python
+import pandas as pd
+from sqlalchemy import func
+
+from slof.models import MetricSample
+
+query = (
+    select(Run.variant, func.avg(MetricSample.value).label("mean"))
+    .join(Run, Run.id == MetricSample.run_id)
+    .where(Run.experiment_id == 3, Run.status == RunStatus.COMPLETED, MetricSample.response_name == "energy")
+    .group_by(Run.variant)
+)
+means = pd.read_sql(query, engine)
+```
+
+Plain SQL works too, with `json_extract` for the JSON columns. Run code that imports `slof` outside the folder that contains the SLOF repository: there, `slof` names the repository folder, not the package.

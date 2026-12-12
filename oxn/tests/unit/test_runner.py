@@ -1,4 +1,3 @@
-import hashlib
 import unittest
 from unittest import mock
 
@@ -7,30 +6,6 @@ from oxn.models.experiment_spec import TreatmentDescription
 from oxn.models.treatment import Treatment
 from oxn.treatments import fault, telemetry, workload
 from oxn.treatments.registry import TreatmentRegistry
-
-
-class ExperimentHashTest(unittest.TestCase):
-    def _hash(self, config_filename, variant=None):
-        with (
-            mock.patch("oxn.core.runner.Observer"),
-            mock.patch.object(ExperimentRunner, "_build_treatments"),
-        ):
-            runner = ExperimentRunner(
-                orchestrator=mock.MagicMock(), config=mock.MagicMock(), config_filename=config_filename, variant=variant
-            )
-        return runner.hash
-
-    def test_the_hash_identifies_the_spec_path(self):
-        self.assertEqual(self._hash("experiments/test.yml"), hashlib.sha256(b"experiments/test.yml").hexdigest())
-        self.assertNotEqual(self._hash("experiments/test.yml"), self._hash("experiments/other.yml"))
-
-    def test_without_a_spec_path_there_is_no_short_hash(self):
-        with (
-            mock.patch("oxn.core.runner.Observer"),
-            mock.patch.object(ExperimentRunner, "_build_treatments"),
-        ):
-            runner = ExperimentRunner(orchestrator=mock.MagicMock(), config=mock.MagicMock())
-        self.assertIsNone(runner.short_hash)
 
 
 class TreatmentClassTest(unittest.TestCase):

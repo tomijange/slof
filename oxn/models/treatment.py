@@ -10,7 +10,6 @@ Connection: Base class of the treatment implementations in oxn/treatments/, whic
 import abc
 import dataclasses
 import logging
-import uuid
 from typing import Any, ClassVar, Generic, List, Mapping, Optional, TypeVar, cast
 
 import pandas as pd
@@ -57,8 +56,6 @@ class Treatment(abc.ABC, Generic[P]):
     """The model of the params section, a subclass of TreatmentParams with the same type as P"""
 
     def __init__(self, params: P | Mapping[str, Any], name: str, orchestrator: Orchestrator):
-        self.id: str = uuid.uuid4().hex
-        """Random machine-readable unique identifier"""
         self.name: str = name
         """The name of the treatment as provided in the experiment specification"""
         self.orchestrator: Orchestrator = orchestrator
@@ -104,11 +101,6 @@ class Treatment(abc.ABC, Generic[P]):
     @property
     def treatment_type(self):
         return self.__class__.__name__
-
-    @property
-    def short_id(self):
-        """Return the truncated id for the treatment instance"""
-        return self.id[:8]
 
     @property
     def humanize_start_time(self):

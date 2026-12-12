@@ -16,7 +16,6 @@ from oxn.core.engine import Engine
 from oxn.core.matrix import MatrixError, Variant, expand
 from oxn.core.runner import ExperimentRunner
 from oxn.core.validation import ExperimentVariant, load_experiment_specification, load_variants
-from oxn.reporting.report import Reporter
 from oxn.tests.unit.spec_mocks import kubernetes_experiment
 
 MATRIX = """
@@ -91,14 +90,13 @@ class ExpansionTest(unittest.TestCase):
     def test_the_matrix_section_is_not_part_of_the_expanded_spec(self):
         self.assertNotIn("matrix", expanded()[0][1])
 
-    def test_variants_know_their_key_and_factors(self):
+    def test_variants_know_their_id_and_factors(self):
         variant = expanded()[3][0]
-        self.assertEqual(variant.key("experiments/x.yml"), "experiments/x.yml[sampling=10.0,storage=elasticsearch]")
+        self.assertEqual(variant.id, "sampling=10.0,storage=elasticsearch")
         self.assertEqual(variant.factors, {"sampling": 10.0, "storage": "elasticsearch"})
 
     def test_a_spec_without_a_matrix_is_one_variant_without_levels(self):
         self.assertEqual(expand({"experiment": {"a": 1}}), [(Variant(), {"experiment": {"a": 1}})])
-        self.assertEqual(Variant().key("experiments/x.yml"), "experiments/x.yml")
         self.assertEqual((Variant().id, Variant().factors), ("", {}))
 
     def test_booleans_and_scalars_of_named_levels(self):
@@ -252,9 +250,12 @@ def variant(id_text: str, spec=None) -> ExperimentVariant:
 
 class EngineScheduleTest(unittest.TestCase):
     def _engine(self, **kwargs):
-        engine = Engine(configuration_path="spec.yml", report_path="reports/", **kwargs)
+        engine = Engine(configuration_path="spec.yml", **kwargs)
         engine.variants = [variant("a=1"), variant("a=2"), variant("a=3")]
-        engine.reporter = mock.MagicMock()
+        database = mock.patch("oxn.core.engine.Database")
+        self.database = database.start().return_value
+        self.addCleanup(database.stop)
+        self.database.start_run.side_effect = range(1, 100)
         return engine
 
     def test_rounds_interleave_the_variants(self):
@@ -286,8 +287,31 @@ class EngineScheduleTest(unittest.TestCase):
         self.assertEqual(ran, ["a=1", "a=2", "a=3"])
         teardown.assert_called_once()
         self.assertIn("1 of 3 runs failed", str(raised.exception))
-        self.assertIn("run 2 of 3, variant a=2", str(raised.exception))
-        self.assertEqual(engine.reporter.dump_report_data.call_count, 3)
+        self.assertIn("run 2 (2 of 3, variant a=2)", str(raised.exception))
+        statuses = [c.args[1] for c in self.database.end_run.call_args_list]
+        self.assertEqual(statuses, ["completed", "failed", "completed"])
+        self.database.end_experiment.assert_called_once()
+
+    def test_runs_are_numbered_by_their_place_in_the_schedule_and_their_round(self):
+        engine = self._engine()
+        with mock.patch.object(engine, "_run_once"), mock.patch.object(engine, "teardown"):
+            engine.run(runs=2)
+        runs = [
+            (c.kwargs["number"], c.kwargs["repetition"], c.kwargs["variant"])
+            for c in self.database.start_run.call_args_list
+        ]
+        self.assertEqual(
+            runs, [(1, 1, "a=1"), (2, 1, "a=2"), (3, 1, "a=3"), (4, 2, "a=1"), (5, 2, "a=2"), (6, 2, "a=3")]
+        )
+        self.assertEqual(self.database.start_experiment.call_args.kwargs["runs_per_variant"], 2)
+
+    def test_an_interrupted_run_is_recorded_and_the_interrupt_raised(self):
+        engine = self._engine()
+        with mock.patch.object(engine, "_run_once", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                engine.run(runs=1)
+        self.assertEqual(self.database.end_run.call_args.args[1], "interrupted")
+        self.database.end_experiment.assert_called_once()
 
     def test_fail_fast_stops_at_the_first_failed_run(self):
         engine = self._engine(fail_fast=True)
@@ -296,7 +320,7 @@ class EngineScheduleTest(unittest.TestCase):
                 engine.run(runs=1)
         run_once.assert_called_once()
 
-    def test_each_run_stores_under_the_key_of_its_variant(self):
+    def test_each_run_is_stored_with_its_variant_and_factors(self):
         engine = self._engine()
         engine.variants = engine.variants[1:2]
         response = mock.MagicMock(data=mock.MagicMock(__len__=lambda _: 1))
@@ -306,53 +330,17 @@ class EngineScheduleTest(unittest.TestCase):
             mock.patch("oxn.core.engine.LocustKubernetesLoadgenerator"),
             mock.patch("oxn.core.runner.Observer") as observer,
             mock.patch.object(ExperimentRunner, "_build_treatments"),
-            mock.patch("oxn.core.engine.write_dataframe") as write_dataframe,
         ):
             observer.return_value.variables.return_value = {"cpu": response}
             observer.return_value.time_to_wait_left.return_value = 0
             observer.return_value.time_to_wait_right.return_value = 0
             engine.run(runs=1)
-        kwargs = write_dataframe.call_args.kwargs
-        self.assertEqual(kwargs["experiment_key"], "spec.yml[a=2]")
-        self.assertEqual(kwargs["metadata"]["factors"], {"a": "2"})
-        self.assertEqual(kwargs["metadata"]["variant"], "a=2")
-        engine.reporter.begin_run.assert_called_once_with(engine.runner)
-
-
-class RunnerAndReportTest(unittest.TestCase):
-    def _runner(self, variant_value=None, config_filename="experiments/x.yml"):
-        with mock.patch("oxn.core.runner.Observer"), mock.patch.object(ExperimentRunner, "_build_treatments"):
-            return ExperimentRunner(
-                orchestrator=mock.MagicMock(),
-                config=mock.MagicMock(),
-                config_filename=config_filename,
-                variant=variant_value,
-            )
-
-    def test_variants_of_one_spec_have_their_own_key_and_hash(self):
-        (first, _), (second, _) = expanded()[:2]
-        plain, a, b = self._runner(), self._runner(first), self._runner(second)
-        self.assertEqual(plain.experiment_key, "experiments/x.yml")
-        self.assertEqual(a.experiment_key, "experiments/x.yml[sampling=5.0,storage=memory]")
-        self.assertEqual(len({plain.hash, a.hash, b.hash}), 3)
-        self.assertIsNone(self._runner(config_filename=None).experiment_key)
-
-    def test_the_report_records_the_variant_of_each_run_and_only_its_interactions(self):
-        reporter = Reporter(report_path="reports/")
-        reporter.interactions = ["from an earlier run"]
-        runner = self._runner(expanded()[3][0])
-        reporter.begin_run(runner)
-        reporter.assemble_interaction_data(run_key=runner.short_id)
-        run = reporter.report_data["report"]["runs"][runner.short_id]
-        self.assertEqual(run["variant"], "sampling=10.0,storage=elasticsearch")
-        self.assertEqual(run["factors"], {"sampling": 10.0, "storage": "elasticsearch"})
-        self.assertEqual(run["interactions"], {})
-
-    def test_the_report_of_a_spec_without_a_matrix_has_no_variant(self):
-        reporter = Reporter(report_path="reports/")
-        runner = self._runner()
-        reporter.begin_run(runner)
-        self.assertEqual(reporter.report_data["report"]["runs"][runner.short_id], {})
+        start_run = self.database.start_run.call_args.kwargs
+        self.assertEqual((start_run["variant"], start_run["factors"]), ("a=2", {"a": "2"}))
+        self.database.write_response.assert_called_once_with(1, response)
+        self.assertEqual(
+            (engine.runner.experiment_id, engine.runner.run_id), (self.database.start_experiment.return_value, 1)
+        )
 
 
 class CommandLineTest(unittest.TestCase):

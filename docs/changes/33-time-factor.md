@@ -42,6 +42,10 @@ experiments/test.yml: no matrix, 1 run, 36s of load plus deployment and teardown
 
 **Now documented in:** [Experiments](../experiments.md#results)
 
+```{note}
+Since [change 34](34-sqlite-results.md), `time_factor` is a column of the `experiment` table in the database. There is no report and no metadata per response.
+```
+
 With a factor other than 1, the report has `time_factor` at the top. The metadata of every stored response has `time_factor`, 1 for a normal run. The experiment key does not change, so runs with and without a factor share the key and the experiment hash.
 
 **Why.** The times in the report and the store are real times. Without the factor, a short run cannot be told from a full one.
@@ -56,5 +60,5 @@ With a factor other than 1, the report has `time_factor` at the top. The metadat
 |---|---|
 | The SUE does not run faster. Rollouts, restarts, warm-up and the scrape interval take as long as before, so at a high factor they fill a larger share of the run, and a step of `carbon_autoscale` can start late. | By design |
 | The `step` of responses stays, so a short run has fewer samples per response. | Open |
-| Runs with a factor share the experiment key with full runs. The evaluation has to filter by `time_factor` in the metadata. | Open |
+| Runs with a factor share the experiment key with full runs. The evaluation has to filter by `time_factor` in the metadata. | Fixed in [change 34](34-sqlite-results.md#identifiers): every call of `oxn` is its own experiment with its `time_factor` |
 | Treatments of `--extend` keep their times unless they override `sped_up`. | By design |

@@ -5,13 +5,13 @@ Locust generates load on the SUE during an experiment.
 | | Managed by `oxn` | Helm (manual alternative) |
 |---|---|---|
 | Source | Templates in `oxn/loadgen/kubernetes/` | `deliveryhero/locust` 0.31.6 |
-| Locust version | `locustio/locust:2.37.9`, the version `requirements.txt` pins, or the image in `loadgen.image` | 2.15.1, the chart's default |
+| Locust version | `locustio/locust:2.37.9`, the version `requirements-dev.txt` pins, or the image in `loadgen.image` | 2.15.1, the chart's default |
 | Lifetime | Created and removed in each run | Until you uninstall it |
 | Namespace | `oxn-loadgen`, or `loadgen.namespace` of the spec, created if missing | `system-under-evaluation` |
 
 ## Managed by oxn
 
-You do not install Locust for an experiment. With `loadgen.target` set in the spec, `oxn` creates a ConfigMap, a `locust-master` deployment, two `locust-worker` replicas and a `locust-master` service when load generation starts. It removes them when load generation stops.
+You do not install Locust for an experiment. Locust always runs in the cluster, against the service in `loadgen.target`, which every spec sets. `oxn` itself does not import Locust. `oxn` creates a ConfigMap, a `locust-master` deployment, two `locust-worker` replicas and a `locust-master` service when load generation starts. It removes them when load generation stops.
 
 ```yaml
 loadgen:

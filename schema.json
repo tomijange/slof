@@ -1656,7 +1656,7 @@
         "locust_files": {
           "anyOf": [
             {
-              "description": "The locust files that make up the load. With a target, all of them run, so their user classes need distinct\nnames",
+              "description": "The locust files that make up the load. All of them run, so their user classes need distinct names",
               "items": {
                 "anyOf": [
                   {
@@ -1675,12 +1675,12 @@
             }
           ],
           "title": "Locust Files",
-          "description": "The locust files that make up the load. With a target, all of them run, so their user classes need distinct\nnames"
+          "description": "The locust files that make up the load. All of them run, so their user classes need distinct names"
         },
         "data_files": {
           "anyOf": [
             {
-              "description": "Files the locust files read, such as people.json. With a target, they are shipped next to the locust files",
+              "description": "Files the locust files read, such as people.json. They are shipped next to the locust files",
               "items": {
                 "anyOf": [
                   {
@@ -1699,27 +1699,19 @@
             }
           ],
           "title": "Data Files",
-          "description": "Files the locust files read, such as people.json. With a target, they are shipped next to the locust files"
+          "description": "Files the locust files read, such as people.json. They are shipped next to the locust files"
         },
         "target": {
           "anyOf": [
             {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/LoadgenTarget"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "If set, locust runs inside the cluster instead of in the oxn process"
+              "$ref": "#/$defs/LoadgenTarget",
+              "description": "The service the load goes to. Locust runs in the cluster, in namespace"
             },
             {
               "$ref": "#/$defs/Placeholder"
             }
           ],
-          "description": "If set, locust runs inside the cluster instead of in the oxn process"
+          "description": "The service the load goes to. Locust runs in the cluster, in namespace"
         },
         "namespace": {
           "anyOf": [
@@ -1760,7 +1752,8 @@
         }
       },
       "required": [
-        "run_time"
+        "run_time",
+        "target"
       ],
       "title": "Loadgen",
       "type": "object"

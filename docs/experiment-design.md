@@ -81,7 +81,7 @@ flowchart TD
     clean --> right["Wait for the longest right window<br/>2 minutes"]
     right --> observe["Query every response for its window"]
     observe --> stop["Stop Locust"]
-    stop --> store["Label the rows, write store.h5 and the report"]
+    stop --> store["Write the responses, treatments and Locust statistics to the database"]
     store --> teardown["Tear down, unless --keep-sue"]
 ```
 
@@ -113,12 +113,12 @@ gantt
 | 67 to 69 min | `oxn` waits for the longest right window |
 | about 69 min | `oxn` queries all responses, then stops Locust. Locust's `run_time` of 70 minutes is only an upper limit. |
 
-### Windows and labels
+### Windows and treatment times
 
 - **Windows.** A response covers the time from `left_window` before the load started until `right_window` after the load treatments are done and every treatment is cleaned. The windows are not measured from each treatment. With `step: 30`, a metric response has one row every 30 seconds.
-- **Labels.** Each treatment adds a column to every response, named after the treatment. Rows inside the treatment's time span get the treatment's name, all others get `NoTreatment`.
-  - A load treatment with a `duration` spans exactly that time, here 60 minutes, so its column separates the treated phase from the phases before and after it. A load treatment without a `duration` spans from its injection until the load treatments are done.
-  - A setup treatment spans from its injection, before the load, until the load treatments are done. Its column marks almost the whole run, so analyses should split the data by the load treatment's column.
+- **Treatment times.** `oxn` stores when each treatment was injected and cleaned, in the `treatment` table, see [Results](experiments.md#results). The evaluation splits a response at these times. `oxn` does not label the rows itself.
+  - A load treatment with a `duration` spans exactly that time, here 60 minutes, so its times separate the treated phase from the phases before and after it. A load treatment without a `duration` spans from its injection until the load treatments are done.
+  - A setup treatment spans from its injection, before the load, until the load treatments are done. It covers almost the whole run, so analyses should split the data by the times of the load treatment.
 
 ## The specs and what to compare
 
@@ -174,11 +174,11 @@ Besides the usual responses, all variants record frontend and recommendation tra
 | `recommendation_k8_fault.yml` against the other specs | The fault spec does not set the scrape interval, and records the trace responses |
 | `recommendation_k8_minimal.yml` against the other specs | Fewer responses, and `export_1s` only for the recommendation service |
 
-Setup treatments restart the pods they change, so the restarts are part of each comparison too. Within a spec, all variants restart the same pods, except for the `telemetry` axes, whose levels set different treatments. Comparing only rows labelled with the load treatment leaves the restarts out.
+Setup treatments restart the pods they change, so the restarts are part of each comparison too. Within a spec, all variants restart the same pods, except for the `telemetry` axes, whose levels set different treatments. Comparing only the rows within the times of the load treatment leaves the restarts out.
 
 ### Specs before the matrix
 
-Up to [change 22](changes/22-matrix-specs.md), every variant was its own file. Data in `store.h5` from that time is stored under the old file names, new data under the spec and variant:
+Up to [change 22](changes/22-matrix-specs.md), every variant was its own file. Data in `store.h5` from that time is stored under the old file names, later data under the spec and variant. Since [change 34](changes/34-sqlite-results.md), runs are stored in the database with their `variant`:
 
 | Old spec | Spec and variant now | Differs from the old spec |
 |---|---|---|

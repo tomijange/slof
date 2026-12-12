@@ -16,6 +16,10 @@ GOXN kept about 25 modules at the top level of `oxn/`, with relative imports. Th
 
 **Now documented in:** [Architecture: packages](../architecture.md#packages)
 
+```{note}
+[Change 34](34-sqlite-results.md) removes `oxn/reporting/`. `oxn/storage/` writes results to a SQLite database.
+```
+
 | Package | Modules moved there |
 |---|---|
 | `oxn/cli/` | `main.py`, `argparser.py` |

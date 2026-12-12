@@ -5,14 +5,10 @@ Connection: Core component that uses treatments and observer to perform an exper
 
 Experiment runner"""
 
-import datetime
-import hashlib
 import logging
 import time
-import uuid
 from typing import Callable, Dict, List, Optional, Tuple
 
-from oxn.common import utils
 from oxn.common.errors import OxnException
 from oxn.common.utils import utc_timestamp
 from oxn.core.matrix import Variant
@@ -32,8 +28,8 @@ class ExperimentRunner:
     From the perspective of the runner, it always executes only a single run of an experiment.
     Multiple runs, asynchronous runs should be handled outside the runner.
     The runner builds the treatments and applies them in the stage and order of the spec: setup treatments before the
-    load, load treatments while it runs, each after its wait and for its duration. It then observes the responses
-    and labels the resulting data with treatment information.
+    load, load treatments while it runs, each after its wait and for its duration. It then observes the responses.
+    The engine stores them with the start and end of every treatment, evaluation relates the two.
 
     """
 
@@ -52,8 +48,10 @@ class ExperimentRunner:
         """Experiment specification filename"""
         self.variant = variant if variant is not None else Variant()
         """The variant of the spec's matrix this run executes, one without levels for a spec without a matrix"""
-        self.id = uuid.uuid4().hex
-        """Random and unique ID to identify runs"""
+        self.experiment_id: int | None = None
+        """The id of the experiment in the database, set by the engine"""
+        self.run_id: int | None = None
+        """The id of this run in the database, set by the engine"""
         self.treatments: Dict[str, Treatment] = {}
         """Treatments to execute for this run, by name in the order of the spec"""
         self.descriptions: Dict[str, TreatmentDescription] = {}
@@ -68,50 +66,11 @@ class ExperimentRunner:
         """The treatments the spec can use, including user-supplied ones"""
         self.observer = Observer(orchestrator=self.orchestrator, config=self.config)
         """Observer for response variables"""
-        self.hash: str | None = None
-        """SHA-256 of the experiment key, None without a spec path"""
-        self._compute_hash()
-        """Compute unique identifiers for runs and experiment config"""
         self._build_treatments()
         """Populate the treatment dict from the config"""
 
     def __repr__(self):
-        return f"ExperimentRunner(config={self.experiment_key}, hash={self.short_hash}, run={self.short_id})"
-
-    @property
-    def experiment_key(self) -> str | None:
-        """The spec path, followed by the variant id in brackets if the spec has a matrix. None without a spec path"""
-        if not self.config_filename:
-            return None
-        return self.variant.key(self.config_filename)
-
-    @property
-    def short_id(self) -> str:
-        """Return the truncated run id for this experiment"""
-        return self.id[:8]
-
-    @property
-    def short_hash(self) -> str | None:
-        """Return the truncated hash for this experiment"""
-        if self.hash is None:
-            return None
-        return self.hash[:8]
-
-    @property
-    def humanize_start_timestamp(self) -> datetime.datetime:
-        """Return the human-readable start timestamp"""
-        return utils.humanize_utc_timestamp(self.experiment_start)
-
-    @property
-    def humanize_end_timestamp(self) -> datetime.datetime:
-        """Return the human-readable start timestamp"""
-        return utils.humanize_utc_timestamp(self.experiment_end)
-
-    def _compute_hash(self) -> None:
-        """Hash the experiment key to identify the spec, and the variant of its matrix"""
-        if self.experiment_key:
-            hash = hashlib.sha256(self.experiment_key.encode("utf-8"), usedforsecurity=False)
-            self.hash = hash.hexdigest()
+        return f"ExperimentRunner(config={self.config_filename}, variant={self.variant.id}, run={self.run_id})"
 
     def _build_treatments(self) -> None:
         """Build a representation of treatments defined in config"""
@@ -231,26 +190,3 @@ class ExperimentRunner:
         time.sleep(ttw_right)
         self.observer.observe()
         logger.info("Observed response variables")
-        self._label()
-
-    def clear(self) -> None:
-        """Clear the storage of the runner"""
-        self.experiment_end = None
-        self.experiment_start = None
-
-    def _label(self) -> None:
-        """Label the observed data with information from the treatments"""
-        for treatment in self.treatments.values():
-            if treatment.start is None or treatment.end is None:
-                logger.warning(f"Treatment {treatment.name} did not run to its end, its column is left out")
-                continue
-            for response_id, response_variable in self.observer.variables().items():
-                # the observer already warned about variables it could not capture
-                if response_variable.data is None:
-                    continue
-                response_variable.label(
-                    treatment_end=treatment.end,
-                    treatment_start=treatment.start,
-                    label_column=treatment.name,
-                    label=treatment.name,
-                )

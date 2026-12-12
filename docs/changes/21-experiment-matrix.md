@@ -72,6 +72,10 @@ After a failed run, the engine logs the error, tears the run down and starts the
 
 **Now documented in:** [Experiments](../experiments.md#results)
 
+```{note}
+[Change 34](34-sqlite-results.md) stores runs in a SQLite database instead. The `run` table has the `variant` and `factors` of every run, and the experiment key, hash and report are gone.
+```
+
 | | GOXN | After this change |
 |---|---|---|
 | Experiment key in `store.h5` | The spec path | The spec path, followed by `[<variant id>]` for a variant of a matrix |

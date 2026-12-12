@@ -6,6 +6,7 @@ Connection: Central component that coordinates between treatments, load generati
 """
 
 import logging
+import os
 import random
 import time
 from enum import Enum
@@ -13,6 +14,7 @@ from typing import List, Optional, Sequence
 
 from oxn.common.errors import OrchestrationException, OxnException
 from oxn.common.log import log_exception
+from oxn.common.settings import DEFAULT_DATABASE
 from oxn.common.utils import utc_timestamp
 from oxn.core.context import Context
 from oxn.core.runner import ExperimentRunner
@@ -21,9 +23,9 @@ from oxn.loadgen.locust_kubernetes import LocustKubernetesLoadgenerator
 from oxn.models.experiment_spec import ExperimentSpec
 from oxn.observability.dashboard import RunDashboard
 from oxn.orchestration.kubernetes_orchestrator import KubernetesOrchestrator
-from oxn.reporting.report import Reporter
-from oxn.reporting.store import write_dataframe
+from oxn.storage import Database
 from oxn.treatments.registry import TreatmentRegistry
+from slof.models import RunStatus
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +45,8 @@ class Phase(Enum):
     """Setup treatments, readiness and precondition checks on the deployed SUE"""
     LOAD = "load"
     """The load generator is starting or running, load treatments run and responses are observed"""
-    REPORTING = "reporting"
-    """The load generator has stopped, responses are stored and reported"""
+    STORING = "storing"
+    """The load generator has stopped, responses, treatments and load statistics are stored"""
     TEARDOWN = "teardown"
     """The SUE is being removed"""
     COMPLETED = "completed"
@@ -71,7 +73,7 @@ class Engine:
     def __init__(
         self,
         configuration_path=None,
-        report_path=None,
+        database_path: str = DEFAULT_DATABASE,
         treatment_file=None,
         keep_sue=False,
         only: Sequence[str] = (),
@@ -88,15 +90,18 @@ class Engine:
         """The selected variants of the spec, a single one without levels for a spec without a matrix"""
         self.spec: Optional[ExperimentSpec] = None
         """The specification of the variant that runs now"""
+        self.spec_yaml = ""
+        """The text of the spec file, stored with the experiment"""
         self.fail_fast = fail_fast
         """Whether a failed run stops all others. Otherwise it is torn down and the next run starts"""
-        self.report_path = report_path
-        """The path to write the experiment report to"""
-        assert report_path is not None, "Report path must be specified"
+        self.database_path = database_path
+        """The SQLite file every run is stored in, created if it does not exist"""
+        self.database: Optional[Database] = None
+        """The open database while run() runs"""
+        self.experiment_id: Optional[int] = None
+        """The id of the experiment in the database, one per call of run()"""
         self.time_factor = time_factor
         """How many times faster the timeline of every run goes than the spec says, see time_factor.speed_up"""
-        self.reporter = Reporter(report_path=report_path, time_factor=time_factor)
-        """A reference to a reporter instance"""
         self.context = Context(treatment_file_path=treatment_file)
         """A reference to a treatment context"""
         self.treatment_registry = TreatmentRegistry(self.context.load_treatment_file())
@@ -128,6 +133,8 @@ class Engine:
         self.variants = load_variants(
             self.config, treatments=self.treatment_registry, only=self.only, time_factor=self.time_factor
         )
+        with open(self.config) as fp:
+            self.spec_yaml = fp.read()
         if self.time_factor != 1:
             logger.warning(
                 f"Running the timeline of every run {self.time_factor:g} times faster than {self.config} says. "
@@ -163,44 +170,77 @@ class Engine:
         randomize_variants=False,
     ):
         """
-        Run every variant of the experiment n times
+        Run every variant of the experiment n times and store each run in the database
 
-        A failed run is torn down and the next one starts, unless fail_fast is set. Then the exception is raised as
-        is, and main() tears down what it left. Raises an OxnException that lists the failed runs at the end.
+        The call is one experiment in the database, each run a row of it with its status. A failed run is torn down
+        and the next one starts, unless fail_fast is set. Then the exception is raised as is, and main() tears down
+        what it left. Raises an OxnException that lists the failed runs at the end.
         """
         assert runs is not None, "Number of runs must be specified"
         assert self.variants, "Load the experiment specification first"
         schedule = self.schedule(runs, randomize_variants=randomize_variants)
-        logger.info(f"Running experiment {self.config}: {len(self.variants)} variants x {runs} runs")
+        self.database = Database(self.database_path)
+        self.experiment_id = self.database.start_experiment(
+            spec_path=os.path.abspath(self.config),
+            spec_yaml=self.spec_yaml,
+            runs_per_variant=runs,
+            only=self.only,
+            time_factor=self.time_factor,
+        )
+        logger.info(
+            f"Experiment {self.experiment_id} in {self.database_path}: {self.config}, "
+            f"{len(self.variants)} variants x {runs} runs"
+        )
         failed = []
-        for idx, experiment in enumerate(schedule):
-            name = f"run {idx + 1} of {len(schedule)}"
-            if experiment.variant.levels:
-                name += f", variant {experiment.variant.id}"
-            logger.info(f"Experiment {name}")
-            run_start = time.monotonic()
-            try:
-                self._run_once(experiment, orchestration_timeout=orchestration_timeout)
-            except OxnException as e:
-                if self.fail_fast:
-                    raise
-                log_exception(logger, e)
-                logger.error(f"Experiment {name} failed in phase {self.phase.value}, tearing it down")
-                failed.append(name)
-                # a failed teardown raises, and main() retries it instead of starting the next run on a broken SUE
-                self.teardown()
-            else:
-                logger.info(f"Experiment {name} completed after {time.monotonic() - run_start:.0f}s")
-            if self.report_path:
-                # after every run, so an interrupted series keeps the report of the finished runs
-                self.reporter.dump_report_data()
+        try:
+            for idx, experiment in enumerate(schedule):
+                failed += self._run_and_record(experiment, idx, len(schedule), orchestration_timeout)
+        finally:
+            self.database.end_experiment(self.experiment_id)
+            self.database.close()
+            self.database = None
         if failed:
             raise OxnException(
                 message=f"{len(failed)} of {len(schedule)} runs failed",
                 explanation="; ".join(failed),
             )
 
-    def _run_once(self, experiment: ExperimentVariant, orchestration_timeout: float):
+    def _run_and_record(
+        self, experiment: ExperimentVariant, idx: int, total: int, orchestration_timeout: float
+    ) -> List[str]:
+        """Run one entry of the schedule and record how it ended. Returns its name if it failed"""
+        assert self.database is not None and self.experiment_id is not None
+        run_id = self.database.start_run(
+            experiment_id=self.experiment_id,
+            number=idx + 1,
+            repetition=idx // len(self.variants) + 1,
+            variant=experiment.variant.id,
+            factors=experiment.variant.factors,
+        )
+        name = f"run {run_id} ({idx + 1} of {total}"
+        name += f", variant {experiment.variant.id})" if experiment.variant.levels else ")"
+        logger.info(f"Experiment {self.experiment_id}, {name}")
+        run_start = time.monotonic()
+        try:
+            self._run_once(experiment, run_id=run_id, orchestration_timeout=orchestration_timeout)
+        except OxnException as e:
+            self.database.end_run(run_id, RunStatus.FAILED, phase=self.phase.value, error=str(e))
+            if self.fail_fast:
+                raise
+            log_exception(logger, e)
+            logger.error(f"Experiment {self.experiment_id}, {name} failed in phase {self.phase.value}, tearing it down")
+            # a failed teardown raises, and main() retries it instead of starting the next run on a broken SUE
+            self.teardown()
+            return [name]
+        except BaseException as e:
+            # ctrl-c or an error oxn did not expect. main() tears down
+            self.database.end_run(run_id, RunStatus.INTERRUPTED, phase=self.phase.value, error=repr(e))
+            raise
+        self.database.end_run(run_id, RunStatus.COMPLETED)
+        logger.info(f"Experiment {self.experiment_id}, {name} completed after {time.monotonic() - run_start:.0f}s")
+        return []
+
+    def _run_once(self, experiment: ExperimentVariant, run_id: int, orchestration_timeout: float):
         """Deploy, prepare, load, observe, store and tear down one run of one variant"""
         run_start = time.monotonic()
         self.spec = experiment.spec
@@ -214,8 +254,8 @@ class Engine:
             orchestrator=self.orchestrator,
             variant=experiment.variant,
         )
-        logger.info(f"Run id is {self.runner.short_id}")
-        self.reporter.begin_run(self.runner)
+        self.runner.experiment_id = self.experiment_id
+        self.runner.run_id = run_id
         # from here on the SUE is torn down if anything goes wrong, even a partial deploy
         self._enter(Phase.ORCHESTRATION)
         self.orchestrator.orchestrate()
@@ -259,55 +299,43 @@ class Engine:
         self.runner.observe_response_variables()
         self._finish_dashboard()
         self.generator.stop()
-        self._enter(Phase.REPORTING)
+        self._enter(Phase.STORING)
         logger.info("Stopped load generation")
-        metadata = {
-            "spec": self.config,
-            "variant": self.runner.variant.id,
-            "factors": self.runner.variant.factors,
-            "run": self.runner.short_id,
-            "time_factor": self.time_factor,
-        }
-        for _, response in self.runner.observer.variables().items():
-            if response.data is None:
-                logger.warning(f"Skipping {response.name}, no data was captured")
-                continue
-            write_dataframe(
-                dataframe=response.data,
-                experiment_key=self.runner.experiment_key,
-                run_key=self.runner.short_id,
-                response_key=response.name,
-                metadata=metadata,
-            )
-            logger.info(f"Wrote {response.name} with {len(response.data)} rows to store")
-            if self.report_path:
-                for _, treatment in self.runner.treatments.items():
-                    self.reporter.gather_interaction(
-                        experiment=self.runner,
-                        treatment=treatment,
-                        response=response,
-                    )
-                    logger.debug(f"Gathered interaction data for {treatment} and {response}")
-                self.reporter.assemble_interaction_data(run_key=self.runner.short_id)
-                logger.debug("Assembled all interaction data")
-                if self.generator.env is not None:
-                    self.reporter.add_loadgen_data(runner=self.runner, request_stats=self.generator.env.stats)
-                else:
-                    self.reporter.add_loadgen_data_kubernetes_locust(self.generator, self.runner)
-                logger.debug("Added load generation data")
+        self._store(run_id)
+        self.teardown()
+
+    def _store(self, run_id: int):
+        """Write what the run measured to the database: load times and statistics, treatments, responses"""
+        assert self.database is not None and self.runner is not None and self.generator is not None
+        self.database.set_load(run_id, self.generator.loadgen_start_time, self.generator.loadgen_stop_time)
+        stats = self.database.write_loadgen_stats(run_id, self.generator.request_stats())
+        logger.debug(f"Stored {stats} rows of load generation statistics")
+        self.database.write_treatments(
+            run_id,
+            [
+                {
+                    "name": treatment.name,
+                    "action": treatment.action,
+                    "stage": self.runner.descriptions[name].stage,
+                    "params": treatment.params.model_dump(mode="json"),
+                    "started_at": treatment.start,
+                    "ended_at": treatment.end,
+                }
+                for name, treatment in self.runner.treatments.items()
+            ],
+        )
         for treatment in self.runner.treatments.values():
             records = treatment.records()
             if records is None or records.empty:
                 continue
-            write_dataframe(
-                dataframe=records,
-                experiment_key=self.runner.experiment_key,
-                run_key=self.runner.short_id,
-                response_key=f"treatment_{treatment.name}",
-                metadata=metadata,
-            )
-            logger.info(f"Wrote the {len(records)} records of treatment {treatment.name} to store")
-        self.teardown()
+            rows = self.database.write_treatment_records(run_id, treatment.name, records)
+            logger.info(f"Stored the {rows} records of treatment {treatment.name}")
+        for response in self.runner.observer.variables().values():
+            if response.data is None:
+                logger.warning(f"Skipping {response.name}, no data was captured")
+                continue
+            rows = self.database.write_response(run_id, response)
+            logger.info(f"Stored {response.name} with {rows} rows")
 
     def _finish_dashboard(self):
         """Pin the live dashboard of the run, if it has one"""

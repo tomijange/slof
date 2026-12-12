@@ -83,7 +83,11 @@ ty found code that fails when it runs:
 
 ## Load generators
 
-**Now documented in:** [Architecture](../architecture.md#older-modules)
+**Now documented in:** [Architecture](../architecture.md#packages)
+
+```{note}
+[Change 35](35-in-cluster-locust-only.md) removes `file_load_generator.py`, and the architecture page no longer has a section on older modules.
+```
 
 `oxn/loadgen/config_load_generator.py`, `oxn/loadgen/loadgen_config.py` and `oxn/tests/unit/test_loadgen.py` are removed.
 
@@ -100,4 +104,4 @@ ty found code that fails when it runs:
 | Limitation | Status |
 |---|---|
 | Many functions still have no type hints, so ty checks their bodies with inferred types only. | Open |
-| `file_load_generator.py` is not used to run experiments either. | Open |
+| `file_load_generator.py` is not used to run experiments either. | Fixed in [change 35](35-in-cluster-locust-only.md), which removes it |

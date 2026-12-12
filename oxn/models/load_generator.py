@@ -17,7 +17,6 @@ class BaseLoadGenerator(ABC):
         assert config is not None, "Config must not be None"
         self.config = config
         """The experiment spec"""
-        self.env = None
 
     @abstractmethod
     def start(self):

@@ -2,7 +2,7 @@
 
 SLOF is a framework for experiment-driven evaluation of trade-offs between service level objectives (SLOs) and sustainability. It is a fork of [GOXN](https://github.com/JulianLegler/goxn) (**G**reen **O**bservability e**X**periment e**N**gine), which in turn builds on [OXN](https://github.com/nymphbox/oxn).
 
-Experiments are YAML files, so they can be shared, versioned and repeated. SLOF automates the process from setting up the system under experiment to collecting the data and writing a report.
+Experiments are YAML files, so they can be shared, versioned and repeated. SLOF automates the process from setting up the system under experiment to collecting the data in a SQLite database.
 
 ## Quick start
 
@@ -12,8 +12,7 @@ source .venv/bin/activate
 pip install -e .
 
 oxn setup
-mkdir -p reports
-oxn experiments/test.yml --report reports/
+oxn experiments/test.yml
 ```
 
 `oxn setup` guides you through installing OpenEBS, Prometheus and Kepler on your cluster. The experiment spec then deploys the system under experiment and removes it afterwards.

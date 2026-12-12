@@ -4,7 +4,7 @@ Instructions for coding agents working in this repository. Humans should start w
 
 ## Project
 
-SLOF is a framework for experiment-driven evaluation of trade-offs between SLOs and sustainability. It is a fork of [GOXN](https://github.com/JulianLegler/goxn), which builds on OXN. The Python package and CLI are still called `oxn`.
+SLOF is a framework for experiment-driven evaluation of trade-offs between SLOs and sustainability. It is a fork of [GOXN](https://github.com/JulianLegler/goxn), which builds on OXN. The engine package and CLI are still called `oxn`. The `slof` package holds the models of the results database.
 
 - Text that describes the project says **SLOF**. Text that compares to the baseline says **GOXN**.
 - New features belong in the Python engine and the experiment spec (YAML), not in standalone shell scripts.
@@ -14,7 +14,8 @@ SLOF is a framework for experiment-driven evaluation of trade-offs between SLOs 
 
 | Path | Contents |
 |---|---|
-| `oxn/` | The engine: `cli/`, `core/`, `models/`, `treatments/`, `orchestration/`, `loadgen/`, `observability/`, `reporting/`, `common/`, `steering/` |
+| `oxn/` | The engine: `cli/`, `core/`, `models/`, `treatments/`, `orchestration/`, `loadgen/`, `observability/`, `storage/`, `common/`, `steering/` |
+| `slof/` | Models of the results database (SQLAlchemy) and `connect`. Must not import `oxn`, evaluation code imports it alone |
 | `oxn/tests/unit/` | Unit tests, no cluster needed |
 | `oxn/tests/integration/` | Need a running cluster with Prometheus and Jaeger, fail without one |
 | `experiments/` | Experiment specs |
@@ -29,7 +30,7 @@ SLOF is a framework for experiment-driven evaluation of trade-offs between SLOs 
 Do not edit:
 
 - `build/`, `oxn.egg-info/`: stale build output with an older module layout.
-- `store.h5`, `trie.pickle`, `reports/`: experiment results, gitignored.
+- `oxn.sqlite`, `store.h5`, `trie.pickle`, `reports/`: experiment results, gitignored. Older results are in the last three.
 - `oxn/_version.py`: generated.
 
 ## Setup
@@ -60,8 +61,8 @@ Do not run experiments (`oxn <spec>`), `oxn setup`, `oxn deploy` or `oxn teardow
 ## Code conventions
 
 - Ruff with line length 120. The rule set is small (`E4`, `E7`, `E9`, `F`, `I`), so follow the style of the surrounding code beyond it.
-- Type-hint new code. `ty` checks `oxn/` and `locust/`.
-- `oxn/__init__.py` patches the standard library with gevent and must stay first.
+- Type-hint new code. `ty` checks `oxn/`, `slof/` and `locust/`.
+- `oxn` does not import Locust. The locust files and `oxn/loadgen/kubernetes/oxn_metrics.py` run in the Locust pods, and importing Locust in `oxn` or its tests patches the standard library with gevent.
 - Specs are parsed into pydantic models (`oxn/models/experiment_spec.py`). Validate new spec fields and treatment params in the model, so a bad spec fails before anything is deployed.
 - A treatment lives in the package of what it changes (`oxn/treatments/fault/`, `workload/` or `telemetry/`), subclasses `Treatment`, declares `action` and a `Params` model, and goes through the `Orchestrator` interface in `oxn/models/orchestrator.py`. Subclass `KubernetesTreatment` only when it really needs Kubernetes objects.
 - `inject` applies a change and returns, `clean` reverts it. A treatment does not sleep or decide when it runs: `stage`, `wait` and `duration` in the spec do, and the runner applies them. Orchestrator methods that change a workload return right away; a treatment that needs the change in place calls `wait_for_rollout` itself, do not add waiting to the orchestrator. A treatment that changes the SUE several times returns them from `steps()`, planned from its params alone so runs stay reproducible, and the runner calls `apply_step`.

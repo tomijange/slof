@@ -23,16 +23,15 @@ class CommandLineTests(unittest.TestCase):
         self.assertTrue(parsed.spec)
 
     @mock.patch("os.path.exists")
-    def test_it_accepts_report_paths(self, mock_exists):
+    def test_it_accepts_a_database_path(self, mock_exists):
         mock_exists.return_value = True
-        test_args = [
-            self.experiment_spec_mock,
-            "--report",
-            "some_experiment_report.yml",
-        ]
-        parsed = parser.parse_args(args=test_args)
-        self.assertTrue(parsed)
-        self.assertTrue(parsed.report == "some_experiment_report.yml")
+        parsed = parser.parse_args(args=[self.experiment_spec_mock, "--db", "results/runs.sqlite"])
+        self.assertEqual(parsed.database, "results/runs.sqlite")
+
+    @mock.patch("os.path.exists")
+    def test_the_database_defaults_to_oxn_sqlite(self, mock_exists):
+        mock_exists.return_value = True
+        self.assertEqual(parser.parse_args(args=[self.experiment_spec_mock]).database, "oxn.sqlite")
 
     @mock.patch("os.path.exists")
     def test_it_accepts_timeout(self, mock_exists):

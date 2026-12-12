@@ -6,7 +6,6 @@ Connection: Used as a base class for specific response implementations in respon
 """
 
 import abc
-import uuid
 
 import pandas as pd
 
@@ -17,8 +16,6 @@ class ResponseVariable(abc.ABC):
         experiment_start: float,
         experiment_end: float,
     ):
-        self.id = uuid.uuid4().hex
-        """Unique identifier"""
         self.experiment_start = experiment_start
         """UTC Timestamp of experiment start"""
         self.experiment_end = experiment_end
@@ -33,23 +30,8 @@ class ResponseVariable(abc.ABC):
         """Observed data stored as a dataframe"""
 
     @property
-    @abc.abstractmethod
-    def short_id(self) -> str:
-        pass
-
-    @property
     def response_type(self) -> str:
         return self.__class__.__name__
-
-    @abc.abstractmethod
-    def label(
-        self,
-        treatment_start: float,
-        treatment_end: float,
-        label_column: str,
-        label: str,
-    ) -> None:
-        pass
 
     @abc.abstractmethod
     def observe(self) -> pd.DataFrame:

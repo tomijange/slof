@@ -21,6 +21,10 @@ This change adds the tools and their settings. Every contributor and the CI then
 
 `pyproject.toml` configures Ruff under `[tool.ruff]`. It selects `E4`, `E7`, `E9`, `F` and `I`: the pyflakes checks, the pycodestyle errors that are not about style, and import sorting. The rules are listed explicitly because Ruff's default selection changes between versions. Notebooks and the generated `oxn/_version.py` are excluded. `oxn/__init__.py` and `evaluation/evaluation.py` may import after code, because gevent has to patch the standard library first.
 
+```{note}
+Since [change 35](35-in-cluster-locust-only.md), `oxn/__init__.py` no longer patches with gevent and has no exception.
+```
+
 **Why.** Ruff is one fast tool for both linting and formatting, and the usual choice for Python projects. The selected rules find unused imports and variables and undefined names, which the refactorings so far left behind, without asking for a rewrite of GOXN's code style.
 
 ## yamllint

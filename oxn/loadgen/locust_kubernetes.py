@@ -1,20 +1,12 @@
-import importlib
-import importlib.util
 import logging
 import os
-from importlib.machinery import ModuleSpec
 from typing import Dict, List, Optional
 
 import requests
-from gevent.pool import Group
 from jinja2 import Environment as JinjaEnvironment
 from jinja2 import FileSystemLoader
-from locust.env import Environment
-from locust.log import setup_logging
-from locust.stats import stats_history, stats_printer
 
 import oxn.common.utils as utils
-from locust import HttpUser
 from oxn.common.errors import LocustException, OxnException
 from oxn.common.log import log_exception
 from oxn.common.settings import LOCUST_IMAGE
@@ -37,9 +29,8 @@ The pods start locust with absolute paths, so an image of the spec may have anot
 
 class LocustKubernetesLoadgenerator(BaseLoadGenerator):
     """
-    Locust loader for oxn.
-    This loads the locust file and either runs the load locally or deploys
-    Kubernetes resources using dynamic templating (when a target is specified).
+    Runs Locust in the cluster: a master and workers from the Jinja templates in TEMPLATES_DIR, in the namespace of
+    loadgen. oxn does not import Locust or the locust files, the image of the pods runs them.
     """
 
     def __init__(self, orchestrator: KubernetesOrchestrator, config: ExperimentSpec):
@@ -47,7 +38,6 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
         self.run_time: int = 0  # total desired run time (in seconds)
         self.locust_files = None  # list of locust file definitions
         self._read_config()
-        self.greenlets = Group()
 
     def _read_config(self):
         """Read the load generation section of an experiment specification."""
@@ -59,51 +49,27 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
         self.image = loadgen_section.image or LOCUST_IMAGE
         self.deployed: List[str] = []
         """The manifests start() applied in the cluster, removed by stop() and kill()"""
+        self.loadgen_start_time: Optional[float] = None
+        """When start() started the load, a UTC unix timestamp in seconds"""
+        self.loadgen_stop_time: Optional[float] = None
+        """When stop() stopped the load, a UTC unix timestamp in seconds"""
+        self.stats: Optional[dict] = None
+        """The statistics the in-cluster Locust master returned when stop() was called"""
 
         self.target = loadgen_section.target
-
         self.max_users = loadgen_section.max_users
         self.spawn_rate = loadgen_section.spawn_rate
-
-        # Default to local host if no target specified.
-        self.base_address = "localhost"
-        self.port = 8080
-
-        if self.target:
-            # When a target is provided, we expect the orchestrator to be a KubernetesOrchestrator.
-            assert isinstance(self.orchestrator, KubernetesOrchestrator), (
-                "Orchestrator must be KubernetesOrchestrator if target is specified"
-            )
-            self.base_address = self.orchestrator.get_address_for_service(
-                name=self.target.name, namespace=self.target.namespace
-            )
-            self.port = self.target.port
-
+        if not isinstance(self.orchestrator, KubernetesOrchestrator):
+            raise LocustException("The in-cluster Locust needs a KubernetesOrchestrator")
+        self.base_address = self.orchestrator.get_address_for_service(
+            name=self.target.name, namespace=self.target.namespace
+        )
+        self.port = self.target.port
         logger.info(f"Base address for load generation set to {self.base_address}:{self.port}")
-
-        # In local mode, we create a Locust environment.
-        if not self.target:
-            self.env = Environment(user_classes=[], host=f"http://{self.base_address}:{self.port}")
-            self.env.create_local_runner()
-
         for locust_file in self.locust_files:
-            path = locust_file.path
-            if self.target:
-                # The pods run the locust files in the image of the spec, which may have packages that oxn lacks,
-                # such as Playwright. Only check that they are Python.
-                self._check_locust_file(path)
-                continue
-            locust_module = self._load_locust_file(path)
-            for user_class in dir(locust_module):
-                user_class_instance = getattr(locust_module, user_class)
-                if (
-                    isinstance(user_class_instance, type)
-                    and issubclass(user_class_instance, HttpUser)
-                    and user_class_instance is not HttpUser
-                ):
-                    assert self.env is not None
-                    self.env.user_classes.append(user_class_instance)
-                    logger.info(f"Added user class {user_class_instance.__name__} from {path}")
+            # The pods run the locust files in the image of the spec, which may have packages that oxn lacks,
+            # such as Playwright. Only check that they are Python.
+            self._check_locust_file(locust_file.path)
 
     def _check_locust_file(self, path: str) -> None:
         """Compile a locust file without running it, so a syntax error stops the run before anything is deployed"""
@@ -112,17 +78,6 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
                 compile(fp.read(), path, "exec")
         except (OSError, SyntaxError) as e:
             raise LocustException(f"Could not read locust file {path}: {e}") from e
-
-    def _load_locust_file(self, path):
-        """Load a locust file from the specified path."""
-        spec = importlib.util.spec_from_file_location("locustfile", path)
-        if not spec:
-            raise LocustException(f"Could not load locust file from {path}")
-        assert isinstance(spec, ModuleSpec)
-        assert spec.loader is not None
-        locustfile = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(locustfile)
-        return locustfile
 
     def _shipped_files(self) -> Dict[str, str]:
         """
@@ -179,53 +134,35 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
         return manifests
 
     def start(self):
-        """Start the load generation or deploy the Kubernetes resources if target is specified."""
+        """Deploy master and workers, which start the load"""
         logger.info(
             f"Starting load generation against {self.base_address}:{self.port} with {self.max_users} users, "
             f"spawn rate {self.spawn_rate}/s, run time {self.run_time}s"
         )
-        if self.target:
-            assert isinstance(self.orchestrator, KubernetesOrchestrator), "Orchestrator must be KubernetesOrchestrator"
-            labels = self.orchestrator.get_service_monitor_labels(METRICS_TARGET)
-            if labels is None:
-                logger.warning(
-                    f"No Prometheus operator manages the Prometheus of target {METRICS_TARGET}, "
-                    "so the metrics of Locust are not scraped"
-                )
-            self.resources = self._generate_k8s_yaml(service_monitor_labels=labels)
-            self.orchestrator.ensure_namespace(self.namespace)
-            for manifest in self.resources.values():
-                # appended first, so kill() also removes a resource whose creation failed halfway
-                self.deployed.append(manifest)
-                self.orchestrator.deploy_yaml(manifest)
-            logger.info(f"Deployed locust master and worker pods in namespace {self.namespace}")
-        else:
-            # Local runner mode.
-            # replaces the handlers of the root logger, so only do this if locust runs in this process
-            setup_logging("INFO", None)
-            assert self.env is not None, "Locust environment must be initialized before starting"
-            assert self.env.runner is not None, "Locust runner must be initialized before starting"
-            self.env.runner.start(self.max_users, self.spawn_rate)
-            self.greenlets.spawn(stats_printer(self.env.stats))
-            self.greenlets.spawn(stats_history, self.env.runner)
-
+        assert isinstance(self.orchestrator, KubernetesOrchestrator)
+        labels = self.orchestrator.get_service_monitor_labels(METRICS_TARGET)
+        if labels is None:
+            logger.warning(
+                f"No Prometheus operator manages the Prometheus of target {METRICS_TARGET}, "
+                "so the metrics of Locust are not scraped"
+            )
+        self.resources = self._generate_k8s_yaml(service_monitor_labels=labels)
+        self.orchestrator.ensure_namespace(self.namespace)
+        for manifest in self.resources.values():
+            # appended first, so kill() also removes a resource whose creation failed halfway
+            self.deployed.append(manifest)
+            self.orchestrator.deploy_yaml(manifest)
+        logger.info(f"Deployed locust master and worker pods in namespace {self.namespace}")
         self.loadgen_start_time = utils.utc_timestamp()
 
     def stop(self):
-        """Stop load generation or clean up Kubernetes resources."""
-        if self.target:
-            self.stats = self.get_stats_from_master()
-            requests_sent = sum(entry["num_requests"] for entry in self.stats["stats"])
-            failures = sum(entry["num_failures"] for entry in self.stats["stats"])
-            logger.info(f"Load generation sent {requests_sent} requests, {failures} failed")
-            self._remove_deployed()
-            logger.info(f"Removed the locust pods from namespace {self.namespace}")
-        else:
-            if self.env and self.env.runner:
-                self.env.runner.quit()
-                self.greenlets.join(timeout=30)  # Ensure no hanging threads.
-                self.greenlets.kill()
-
+        """Read the statistics of the master, then remove master and workers"""
+        self.stats = self.get_stats_from_master()
+        requests_sent = sum(entry["num_requests"] for entry in self.stats["stats"])
+        failures = sum(entry["num_failures"] for entry in self.stats["stats"])
+        logger.info(f"Load generation sent {requests_sent} requests, {failures} failed")
+        self._remove_deployed()
+        logger.info(f"Removed the locust pods from namespace {self.namespace}")
         self.loadgen_stop_time = utils.utc_timestamp()
 
     def kill(self):
@@ -235,10 +172,7 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
         Removes the in-cluster Locust, which runs outside the SUE's namespace and would otherwise outlive the SUE and
         send load to the next run.
         """
-        self.greenlets.kill()
-        if self.env and self.env.runner:
-            self.env.runner.quit()
-        if self.target and self.deployed:
+        if self.deployed:
             self._remove_deployed(ignore_errors=True)
             logger.info(f"Removed the locust pods from namespace {self.namespace}")
 
@@ -254,11 +188,17 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
                     raise
                 log_exception(logger, e, "Could not remove a locust resource, proceeding", level=logging.WARNING)
 
+    def request_stats(self) -> List[Dict]:
+        """
+        The request statistics of the load, one entry per endpoint and method, after stop()
+
+        Each entry has method, name, num_requests, num_failures and the avg, min, max and median response time in
+        milliseconds. The master also returns its total as an entry named Aggregated.
+        """
+        return list(self.stats["stats"]) if self.stats is not None else []
+
     def get_stats_from_master(self):
         """Get the stats from the locust master."""
-        if not self.target:
-            return None
-
         assert isinstance(self.orchestrator, KubernetesOrchestrator), "Orchestrator must be KubernetesOrchestrator"
         # Build the URL for the stats endpoint.
         cluster_proxy = self.orchestrator.cluster_proxy

@@ -18,8 +18,6 @@ extend-exclude = ["*.ipynb", "oxn/_version.py", "evaluation/"]
 select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.ruff.lint.per-file-ignores]
-# gevent has to patch the standard library before anything else is imported
-"oxn/__init__.py" = ["E402"]
 "evaluation/evaluation.py" = ["E402"]
 
 [tool.ty.environment]
@@ -29,4 +27,4 @@ python-version = "3.10"
 [tool.ty.src]
 # The evaluation scripts and notebooks need packages that neither
 # setup.cfg nor requirements-dev.txt installs
-include = ["oxn", "locust"]
+include = ["oxn", "slof", "locust"]

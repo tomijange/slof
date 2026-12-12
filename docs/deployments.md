@@ -21,7 +21,7 @@ Helm values live in `deployments/values/`, including the ones for the Elasticsea
 `oxn` deploys before every run and tears down afterwards. To keep the SUE running after the experiment, for example to inspect it:
 
 ```bash
-oxn <spec> --report reports/ --keep-sue
+oxn <spec> --keep-sue
 ```
 
 Specs without a `deployment` section expect the SUE to be running already.

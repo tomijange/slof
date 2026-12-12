@@ -18,6 +18,8 @@ reports/*
 examples/*
 *.h5
 *.pickle
+*.sqlite
+*.sqlite-journal
 *.log
 experimentation_logs/*
 output/*

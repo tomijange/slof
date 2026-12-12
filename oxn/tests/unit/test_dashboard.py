@@ -22,6 +22,7 @@ from oxn.observability.dashboard import (
     datasource_uid,
     started_treatments,
 )
+from oxn.tests.unit.spec_mocks import mock_database
 from oxn.tests.unit.test_deployment import single_variant
 
 SPEC = """
@@ -91,6 +92,10 @@ def fake_orchestrator() -> mock.MagicMock:
     return o
 
 
+KEY = "ab12cd34"
+"""The key of the dashboards in these tests, random in a real run"""
+
+
 def runner(treatments=(), end=None, levels=None, config=None, orchestrator=None) -> ExperimentRunner:
     """A runner whose load started at START, without built treatments or observer"""
     with mock.patch("oxn.core.runner.Observer"), mock.patch.object(ExperimentRunner, "_build_treatments"):
@@ -100,7 +105,8 @@ def runner(treatments=(), end=None, levels=None, config=None, orchestrator=None)
             config_filename="experiments/test.yml",
             variant=Variant(levels=levels or {}, values=dict(levels or {})),
         )
-    r.id = "ab12cd34" * 4
+    r.experiment_id = 3
+    r.run_id = 12
     r.experiment_start = START
     r.experiment_end = end
     r.treatments = {t.name: t for t in treatments}
@@ -130,22 +136,22 @@ class BuildDashboardTest(unittest.TestCase):
     FROM = "2027-01-15T07:53:00.000Z"
 
     def test_a_live_dashboard_ends_now_and_refreshes(self):
-        board = build_dashboard(runner())
+        board = build_dashboard(runner(), KEY)
         self.assertEqual(board["time"], {"from": self.FROM, "to": "now"})
         self.assertEqual(board["refresh"], dashboard.LIVE_REFRESH)
 
     def test_once_the_load_ended_a_live_dashboard_ends_with_the_right_window(self):
-        board = build_dashboard(runner(end=START + 600))
+        board = build_dashboard(runner(end=START + 600), KEY)
         self.assertEqual(board["time"], {"from": self.FROM, "to": "2027-01-15T08:12:00.000Z"})
         self.assertEqual(board["refresh"], dashboard.LIVE_REFRESH)
 
     def test_a_pinned_dashboard_does_not_refresh(self):
-        board = build_dashboard(runner(end=START + 600), pinned_at=START + 720)
+        board = build_dashboard(runner(end=START + 600), KEY, pinned_at=START + 720)
         self.assertEqual(board["time"]["to"], "2027-01-15T08:12:00.000Z")
         self.assertEqual(board["refresh"], "")
 
     def test_every_metric_response_is_a_panel_on_the_prometheus_of_its_target(self):
-        board = build_dashboard(runner())
+        board = build_dashboard(runner(), KEY)
         panels = [p for p in board["panels"] if p["type"] == "timeseries"]
         self.assertEqual([p["title"] for p in panels], ["recommendations", "energy"])
         self.assertEqual(panels[0]["datasource"]["uid"], datasource_uid(SUE))
@@ -157,17 +163,22 @@ class BuildDashboardTest(unittest.TestCase):
         self.assertEqual(len({p["id"] for p in board["panels"]}), len(board["panels"]))
 
     def test_the_summary_names_the_run_variant_treatments_and_trace_responses(self):
-        board = build_dashboard(runner([treatment("pause", "empty", start=START)], levels={"sampling": "10"}))
+        board = build_dashboard(runner([treatment("pause", "empty", start=START)], levels={"sampling": "10"}), KEY)
         summary = board["panels"][0]["options"]["content"]
-        for text in ("experiments/test.yml", "ab12cd34", "`sampling=10`", "| pause | `empty` |", "`frontend_traces`"):
+        for text in (
+            "experiments/test.yml",
+            "experiment 3 run 12",
+            "`sampling=10`",
+            "| pause | `empty` |",
+            "`frontend_traces`",
+        ):
             self.assertIn(text, summary)
-        self.assertEqual(board["title"], "test · sampling=10 · ab12cd34")
+        self.assertEqual(board["title"], "test · sampling=10 · experiment 3 run 12")
         self.assertEqual(board["tags"], ["oxn", "test", "sampling=10"])
 
     def test_the_uid_is_the_same_for_every_update_of_a_run(self):
-        uids = {build_dashboard(runner())["uid"], build_dashboard(runner(end=START), pinned_at=START)["uid"]}
-        self.assertEqual(len(uids), 1)
-        self.assertLessEqual(len(uids.pop()), 40)
+        uids = {build_dashboard(runner(), KEY)["uid"], build_dashboard(runner(end=START), KEY, pinned_at=START)["uid"]}
+        self.assertEqual(uids, {"oxn-run-ab12cd34"})
 
     def test_only_started_treatments_are_shown_in_the_order_they_started(self):
         r = runner(
@@ -178,7 +189,7 @@ class BuildDashboardTest(unittest.TestCase):
             ]
         )
         self.assertEqual([t.name for t in started_treatments(r)], ["earlier", "later"])
-        self.assertEqual(len(build_dashboard(r)["annotations"]["list"]), 2)
+        self.assertEqual(len(build_dashboard(r, KEY)["annotations"]["list"]), 2)
 
     def test_treatments_are_bands_on_the_prometheus_of_target_oxn(self):
         r = runner(
@@ -187,7 +198,7 @@ class BuildDashboardTest(unittest.TestCase):
                 treatment("pause", "empty", start=START),
             ]
         )
-        markers = build_dashboard(r)["annotations"]["list"]
+        markers = build_dashboard(r, KEY)["annotations"]["list"]
         self.assertEqual(
             [m["expr"] for m in markers], ["vector(time()) > 1799999940 < 1799999970", "vector(time()) > 1800000000"]
         )
@@ -202,7 +213,7 @@ class BuildDashboardTest(unittest.TestCase):
             r for r in only_sue.experiment.responses if getattr(r, "target", "sue") == "sue"
         ]
         r = runner([treatment("pause", "empty", start=START)], config=only_sue)
-        (marker,) = build_dashboard(r)["annotations"]["list"]
+        (marker,) = build_dashboard(r, KEY)["annotations"]["list"]
         self.assertEqual(marker["datasource"]["uid"], datasource_uid(SUE))
 
 
@@ -212,6 +223,7 @@ class RunDashboardTest(unittest.TestCase):
         self.kube = self.orchestrator.kube_client
         self.runner = runner([treatment("pause", "empty", start=START)], orchestrator=self.orchestrator)
         self.board = RunDashboard(self.orchestrator, self.runner)
+        self.board.key = KEY
 
     def started(self):
         """Start the dashboard and forget the ConfigMaps start() wrote"""
@@ -222,7 +234,7 @@ class RunDashboardTest(unittest.TestCase):
         return {c.kwargs["body"].metadata.name: c.kwargs["body"] for c in getattr(self.kube, method).call_args_list}
 
     def dashboard_json(self):
-        return json.loads(self.written()["oxn-dashboard-ab12cd34"].data["oxn-run-ab12cd34ab12cd34.json"])
+        return json.loads(self.written()["oxn-dashboard-ab12cd34"].data["oxn-run-ab12cd34.json"])
 
     def test_start_writes_a_datasource_per_prometheus_and_the_dashboard(self):
         self.board.start()
@@ -301,9 +313,9 @@ class EngineDashboardTest(unittest.TestCase):
         runner.treatments = {}
         runner.observer.variables.return_value = {}
         runner.observe_response_variables.side_effect = observe_error
-        engine = Engine(configuration_path="spec.yml", report_path="reports/", dashboard=dashboard_flag)
+        engine = Engine(configuration_path="spec.yml", dashboard=dashboard_flag)
         engine.variants = single_variant()
-        engine.reporter = mock.MagicMock()
+        mock_database(self)
         with (
             mock.patch("oxn.core.engine.KubernetesOrchestrator"),
             mock.patch("oxn.core.engine.LocustKubernetesLoadgenerator"),
