@@ -9,8 +9,8 @@ from kubernetes.client.exceptions import ApiException
 from oxn.common.errors import OrchestratorException, OrchestratorResourceNotFoundException, OxnException
 from oxn.core.validation import validate_syntax
 from oxn.models.orchestrator import Orchestrator
-from oxn.models.workload import ContainerResources, WorkloadInstance, WorkloadSelector
-from oxn.orchestration.kubernetes_orchestrator import PROMETHEUS, KubernetesOrchestrator
+from oxn.models.workload import AutoscalerSettings, ContainerResources, WorkloadInstance, WorkloadSelector
+from oxn.orchestration.kubernetes_orchestrator import MANAGED_BY, PROMETHEUS, KubernetesOrchestrator
 from oxn.steering.steering_controller import SIDECAR_CONTAINER_NAME, SteeringController
 from oxn.tests.unit.spec_mocks import kubernetes_experiment
 from oxn.treatments.empty import EmptyKubernetesTreatment
@@ -303,6 +303,11 @@ class KubernetesOrchestratorTest(unittest.TestCase):
         self.orchestrator.api_client = self.apps
         self.orchestrator.kube_client = self.core
         self.orchestrator.custom_client = self.custom
+        self.autoscaling = mock.Mock()
+        self.orchestrator.autoscaling_client = self.autoscaling
+        self.autoscaling.list_namespaced_horizontal_pod_autoscaler.return_value = client.V2HorizontalPodAutoscalerList(
+            items=[]
+        )
         self.orchestrator.steering_controller = SteeringController(self.apps, mock.MagicMock())
 
     def _deployment(self, *containers: str) -> client.V1Deployment:
@@ -413,6 +418,54 @@ class KubernetesOrchestratorTest(unittest.TestCase):
         self.orchestrator.set_resources(WORKLOAD, ContainerResources())
         self.apps.patch_namespaced_deployment.assert_not_called()
         wait.assert_not_called()
+
+    def _autoscalers(self, *autoscalers: client.V2HorizontalPodAutoscaler) -> None:
+        self.autoscaling.list_namespaced_horizontal_pod_autoscaler.return_value = client.V2HorizontalPodAutoscalerList(
+            items=list(autoscalers)
+        )
+
+    def test_an_autoscaler_is_created_then_replaced_and_read_back(self):
+        self._deployment("ad")
+        self.assertIsNone(self.orchestrator.get_autoscaler(WORKLOAD))
+        settings = AutoscalerSettings(min_replicas=1, max_replicas=3, cpu_utilization=70, scale_down_stabilization=30)
+        self.orchestrator.set_autoscaler(WORKLOAD, settings)
+        namespace, body = self.autoscaling.create_namespaced_horizontal_pod_autoscaler.call_args.args
+        self.assertEqual((namespace, body.metadata.name, body.metadata.labels), ("sue", "ad", MANAGED_BY))
+        self.assertEqual((body.spec.scale_target_ref.kind, body.spec.scale_target_ref.name), ("Deployment", "ad"))
+        self.assertEqual((body.spec.min_replicas, body.spec.max_replicas), (1, 3))
+        self.assertEqual(body.spec.metrics[0].resource.target.average_utilization, 70)
+        self.assertEqual(body.spec.behavior.scale_down.stabilization_window_seconds, 30)
+
+        self._autoscalers(body)
+        self.assertEqual(self.orchestrator.get_autoscaler(WORKLOAD), settings)
+        self.orchestrator.set_autoscaler(WORKLOAD, AutoscalerSettings(1, 2, 70))
+        name, namespace, replaced = self.autoscaling.replace_namespaced_horizontal_pod_autoscaler.call_args.args
+        self.assertEqual((name, namespace, replaced.spec.max_replicas, replaced.spec.behavior), ("ad", "sue", 2, None))
+        self.assertEqual(self.autoscaling.create_namespaced_horizontal_pod_autoscaler.call_count, 1)
+
+    def test_an_autoscaler_of_someone_else_is_neither_replaced_nor_removed(self):
+        self._deployment("ad")
+        other = client.V2HorizontalPodAutoscaler(
+            metadata=client.V1ObjectMeta(name="ad-keda", namespace="sue"),
+            spec=client.V2HorizontalPodAutoscalerSpec(
+                scale_target_ref=client.V2CrossVersionObjectReference(kind="Deployment", name="ad"), max_replicas=5
+            ),
+        )
+        self._autoscalers(other)
+        self.assertEqual(self.orchestrator.get_autoscaler(WORKLOAD), AutoscalerSettings(1, 5, None, None))
+        with self.assertRaises(OrchestratorException):
+            self.orchestrator.set_autoscaler(WORKLOAD, AutoscalerSettings(1, 3, 70))
+        self.orchestrator.remove_autoscaler(WORKLOAD)
+        self.autoscaling.delete_namespaced_horizontal_pod_autoscaler.assert_not_called()
+
+    def test_removing_deletes_only_the_autoscaler_oxn_created(self):
+        self._deployment("ad")
+        self.orchestrator.remove_autoscaler(WORKLOAD)
+        self.autoscaling.delete_namespaced_horizontal_pod_autoscaler.assert_not_called()
+        self.orchestrator.set_autoscaler(WORKLOAD, AutoscalerSettings(1, 3, 70))
+        self._autoscalers(self.autoscaling.create_namespaced_horizontal_pod_autoscaler.call_args.args[1])
+        self.orchestrator.remove_autoscaler(WORKLOAD)
+        self.autoscaling.delete_namespaced_horizontal_pod_autoscaler.assert_called_once_with("ad", "sue")
 
     def test_a_rollout_is_done_when_every_replica_runs_the_new_template(self):
         def status(generation=2, observed=2, replicas=2, updated=2, available=2):

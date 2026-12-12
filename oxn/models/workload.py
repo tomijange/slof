@@ -1,13 +1,13 @@
 """
 Purpose: Names the parts of the SUE that treatments act on, independent of the orchestrator.
 Functionality: WorkloadSelector selects a workload, WorkloadInstance is one running copy of it, ContainerResources
-    are the compute resources of one container of it.
+    are the compute resources of one container of it, AutoscalerSettings a load-based autoscaler of it.
 Connection: Treatments pass them to the methods of oxn.models.orchestrator.Orchestrator. PodSelectorParams in
     oxn/models/treatment_params.py builds a WorkloadSelector from the params of a treatment.
 """
 
 from dataclasses import dataclass, field
-from typing import Dict
+from typing import Dict, Optional
 
 
 @dataclass(frozen=True)
@@ -53,3 +53,20 @@ class ContainerResources:
     """What the container is guaranteed, and what the scheduler reserves for it"""
     limits: Dict[str, str] = field(default_factory=dict)
     """What the container may use at most. Above its memory limit it is killed, above its CPU limit throttled"""
+
+
+@dataclass(frozen=True)
+class AutoscalerSettings:
+    """
+    A load-based autoscaler of a workload, a HorizontalPodAutoscaler on Kubernetes
+
+    It keeps the replicas between min_replicas and max_replicas, and between them adds or removes replicas so that the
+    mean CPU use of the instances stays near cpu_utilization percent of their CPU request.
+    """
+
+    min_replicas: int
+    max_replicas: int
+    cpu_utilization: Optional[int]
+    """The target mean CPU use in percent of the request. None if the autoscaler scales by something else"""
+    scale_down_stabilization: Optional[float] = None
+    """Seconds the autoscaler looks back before it removes replicas, None for the orchestrator's default"""

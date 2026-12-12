@@ -78,6 +78,15 @@ class SpeedUpTest(unittest.TestCase):
         fast_steps = [(e.offset, e.intensity, e.band, e.change) for e in fast.evaluations()]
         self.assertEqual(fast_steps, slow_steps)
 
+    def test_carbon_autoscale_in_mode_hpa_also_stabilizes_faster(self):
+        policy = [{"below": 150, "max_replicas": 3}, {"below": 300, "max_replicas": 2}, {"max_replicas": 1}]
+        params = CarbonAutoscaleParams.model_validate(
+            {**copy.deepcopy(PARAMS), "mode": "hpa", "hpa": {"cpu_utilization": 70}, "policy": policy}
+        )
+        fast = params.sped_up(10).hpa
+        assert fast is not None
+        self.assertEqual((fast.scale_down_stabilization, fast.cpu_utilization), ("30s", 70))
+
 
 class TimeFactorOptionTest(unittest.TestCase):
     def test_defaults_to_one(self):

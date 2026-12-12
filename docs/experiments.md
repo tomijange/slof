@@ -299,7 +299,7 @@ The package says what a treatment changes. The shipped specs run the `telemetry`
 | `deployment_image` | `workload/` | Changes the image of a container of a deployment, waits for the rollout, and changes it back |
 | `deployment_resources` | `workload/` | Changes the CPU and memory requests and limits of a container of a deployment, waits for the rollout, and changes them back |
 | `security_context_kubernetes` | `workload/` | Adds Linux capabilities to every container of a deployment. Clean keeps them |
-| `carbon_autoscale` | `workload/` | Changes the replicas, requests and limits of several deployments along a carbon intensity curve, by the bands of a policy, and changes them back. Load stage only, see [Carbon-aware scaling](#carbon-aware-scaling) |
+| `carbon_autoscale` | `workload/` | Changes the replicas, requests and limits of several deployments along a carbon intensity curve, by the bands of a policy, or in mode `hpa` the most replicas of a HorizontalPodAutoscaler per deployment, and changes them back. Load stage only, see [Carbon-aware scaling](#carbon-aware-scaling) |
 
 All of them except `empty_kubernetes` and `security_context_kubernetes` only use the [orchestrator interface](architecture.md#orchestrators), so they would also run with another orchestrator. The `kubernetes` in the other action names is historical.
 
@@ -321,7 +321,7 @@ Parameters without a default are required.
 | `scale_to` | `scale_deployment` | Integer, at least 0 | |
 | `image` | `deployment_image` | Image reference, like `ghcr.io/open-telemetry/demo:2.0.2-recommendation` | |
 | `container` | `deployment_image`, `deployment_resources` | Name of a container of the deployment | The first container of the pod template |
-| `targets`, `intensity`, `replay_over`, `evaluate_every`, `min_hold`, `policy` | `carbon_autoscale` | See [Carbon-aware scaling](#carbon-aware-scaling). It takes `namespace` and `label_selector`, and the `label` of each target | |
+| `targets`, `intensity`, `replay_over`, `evaluate_every`, `min_hold`, `policy`, `mode`, `hpa` | `carbon_autoscale` | See [Carbon-aware scaling](#carbon-aware-scaling). It takes `namespace` and `label_selector`, and the `label` of each target | |
 | `requests`, `limits` | `deployment_resources` | `{cpu: 500m, memory: 256Mi}`, at least one of the two. CPU in cores or millicores like `2`, `0.5` or `500m`, memory in bytes like `256Mi` or `1Gi`. `256m` is rejected, it means 0.256 bytes. At least one of `requests` and `limits`, and no request above its limit | Resources left out keep the values of the chart |
 | `sampling_percentage` | `kube_probl` | Number from 0 to 100. Above 20, `oxn` warns | |
 | `hash_seed` | `kube_probl` | Integer | |
@@ -370,7 +370,7 @@ To change the frontend's interval, rebuild its image with an `Instrumentation.js
 
 ### Carbon-aware scaling
 
-`carbon_autoscale` emulates an autoscaler that follows the carbon intensity of the grid. It replays a fixed intensity curve and sets the replicas, requests and limits of the services of an application by the bands of a policy. A band applies to every target at once, as an autoscaler of the whole application would, and a target can override what a band sets for it. It is open loop: it decides from the curve, the policy and the time since its injection, never from what the SUE does. So every run of a spec scales at the same times to the same states, and differences between runs come from the SUE, not from the scaler. Carbon-aware scalers in practice are closed loop and read a live intensity API, so they cannot be repeated.
+`carbon_autoscale` emulates an autoscaler that follows the carbon intensity of the grid. It replays a fixed intensity curve and sets the replicas, requests and limits of the services of an application by the bands of a policy. A band applies to every target at once, as an autoscaler of the whole application would, and a target can override what a band sets for it. It is open loop: it decides from the curve, the policy and the time since its injection, never from what the SUE does. So every run of a spec scales at the same times to the same states, and differences between runs come from the SUE, not from the scaler. Carbon-aware scalers in practice are closed loop and read a live intensity API, so they cannot be repeated. In [mode `hpa`](#mode-hpa), the bands only cap a load-based autoscaler, which is closer to such scalers.
 
 The example replays one day of hourly intensities over 24 minutes and scales three services, of which the frontend proxy keeps at least 2 replicas. Its CSV file stands for an export of your own, `oxn` ships no intensity data:
 
@@ -406,7 +406,8 @@ treatments:
 | `targets` | The deployments to scale, at least one, each with the value of the label as `label` | |
 | `targets[].namespace`, `targets[].label_selector` | For a target elsewhere | Those of the treatment |
 | `targets[].container` | The container whose resources change | The first container of the pod template |
-| `targets[].overrides` | One entry per band, in its order, with the `replicas`, `requests` and `limits` this target runs with instead. `{}` keeps the band. Resources merge per name, so `{ limits: { memory: 1Gi } }` keeps the band's CPU limit | None |
+| `targets[].min_replicas` | Mode `hpa` only: the fewest replicas of this target | `hpa.min_replicas` |
+| `targets[].overrides` | One entry per band, in its order, with the `replicas`, `requests` and `limits`, or in mode `hpa` the `max_replicas`, this target runs with instead. `{}` keeps the band. Resources merge per name, so `{ limits: { memory: 1Gi } }` keeps the band's CPU limit | None |
 | `intensity.points` | `[time, gCO2/kWh]` pairs, ordered by time, at least two. Times are offsets like `6h`, or dates and times like `2024-06-12T00:00:00Z` | |
 | `intensity.file` | Instead of `points`: a CSV file with a header row and one row per time, relative to the spec, for example an Electricity Maps export. Times without time zone are read as UTC. Name the column exactly as in the header, Electricity Maps writes `gCO₂eq` with a subscript | |
 | `intensity.time_column`, `intensity.value_column` | Columns of the file | The first and the second column |
@@ -416,13 +417,53 @@ treatments:
 | `replay_over` | The real time the window is replayed over. 24 h of trace over `24m` runs 60 times faster | |
 | `evaluate_every` | The real time between two evaluations of the policy, the first one at the injection | |
 | `min_hold` | The real time a band stays in place at least before the next change | None |
-| `policy` | Bands ordered by `below`, each with `replicas`, `requests` and `limits`. The first band whose `below` is above the intensity applies to every target, the last band has no `below`. A band leaves out what the targets keep from before the treatment | |
+| `mode` | `replicas`: the bands set replicas, requests and limits. `hpa`: see [Mode hpa](#mode-hpa) | `replicas` |
+| `hpa` | Mode `hpa` only: `cpu_utilization`, `min_replicas` and `scale_down_stabilization` of the autoscaler of every target | |
+| `policy` | Bands ordered by `below`, each with `replicas`, `requests` and `limits`, or in mode `hpa` with `max_replicas`. The first band whose `below` is above the intensity applies to every target, the last band has no `below`. A band leaves out what the targets keep from before the treatment | |
 
 `oxn` reads the curve while it parses the spec, so a missing file, a wrong column, times out of order or a window outside the trace stop the run before the deploy. It then plans every evaluation: at each `evaluate_every`, it maps the real time to the trace time, looks up the intensity and picks the band. `oxn` also rejects a target listed twice, overrides that are not one per band, and a band or override that gives a target a request above its limit. A band change becomes a step of the treatment. The runner applies each step at its offset after the injection. A step changes the targets in up to three waves: the ones that scale down, then the ones whose resources change, then the ones that scale up, so fewer pods restart with new resources. Each wave changes all its targets first and then waits for their rollouts, so a step takes as long as its slowest rollouts, not their sum. A failing target adds a message to the run and does not stop the others. A slow rollout shortens the time until the next step, it does not shift the later steps.
 
 The treatment runs in the load stage only. Set `duration` to `replay_over` to give every target its replicas and resources from before when the replay ends. If `inject` cannot read the state of every target, the treatment changes nothing. Without `duration`, the last band stays until the load ends. A `duration` shorter than the last step stops the run before the deploy.
 
-The treatment writes one record per evaluation and target to the `treatment_record` table, see [Results](#results): the planned `timestamp`, the `target` label, `trace_time` in seconds into the window, `intensity`, the `wanted_band` of the policy and the `band` in place after `min_hold`, whether it `change`d, the `replicas`, `cpu_request`, `cpu_limit`, `memory_request` and `memory_limit` the target runs with in the band, and for a change `applied_at`, when the step started, and `ready_at`, when the target was in place. To estimate emissions, multiply the energy responses of [Kepler](tools/kepler.md) by the `intensity` at their time. With a replay faster than real time, these are relative numbers to compare policies, not the emissions of a real day.
+The treatment writes one record per evaluation and target to the `treatment_record` table, see [Results](#results): the planned `timestamp`, the `target` label, `trace_time` in seconds into the window, `intensity`, the `wanted_band` of the policy and the `band` in place after `min_hold`, whether it `change`d, the `replicas`, `cpu_request`, `cpu_limit`, `memory_request` and `memory_limit` the target runs with in the band, in mode `hpa` its `min_replicas` and `max_replicas` instead of `replicas`, and for a change `applied_at`, when the step started, and `ready_at`, when the target was in place. To estimate emissions, multiply the energy responses of [Kepler](tools/kepler.md) by the `intensity` at their time. With a replay faster than real time, these are relative numbers to compare policies, not the emissions of a real day.
+
+### Mode hpa
+
+With `mode: hpa`, every target of [`carbon_autoscale`](#carbon-aware-scaling) gets a HorizontalPodAutoscaler that scales by CPU utilization, and the bands only set its `max_replicas`, the most replicas it may run. This follows Azure's [carbon-aware KEDA operator](https://github.com/Azure/carbon-aware-keda-operator), which sets the `maxReplicaCount` of a KEDA `ScaledObject` by the intensity. SLOF creates plain HorizontalPodAutoscalers and needs neither KEDA nor the operator. The bounds change at the planned times as in mode `replicas`, but the replicas between them follow the load, so they differ between runs.
+
+```yaml
+params:
+  namespace: system-under-evaluation
+  label_selector: app.kubernetes.io/name
+  mode: hpa
+  hpa: { cpu_utilization: 70, min_replicas: 1, scale_down_stabilization: 5m }
+  targets:
+    - { label: frontend }
+    - { label: recommendation }
+    - { label: frontend-proxy, min_replicas: 2 }
+  intensity: { file: ../data/carbon/DE-2025-hourly.csv, value_column: "Carbon intensity gCO₂eq/kWh (Life cycle)" }
+  replay_over: 24m
+  evaluate_every: 1m
+  min_hold: 2m
+  policy:
+    - { below: 150, max_replicas: 3 }
+    - { below: 300, max_replicas: 2 }
+    - { max_replicas: 2 }
+```
+
+| Parameter | Format | Default |
+|---|---|---|
+| `hpa.cpu_utilization` | The mean CPU use the autoscaler keeps the pods of a target at, in percent of their CPU request. Above 100 is allowed, as pods may use more than their request up to their limit | |
+| `hpa.min_replicas` | The fewest replicas of every target | 1 |
+| `hpa.scale_down_stabilization` | How far back the autoscaler looks before it removes replicas, real time. `--time-factor` divides it | `5m`, the default of Kubernetes |
+
+In mode `hpa`, a band and an override set `max_replicas` only, and every target needs it in every band, at least its `min_replicas`. `replicas`, `requests` and `limits` are rejected, because the autoscaler owns the replicas and a resource change would replace the pods it scales.
+
+- The run stops before the load if a target already has an autoscaler, or its container has neither a CPU request nor a CPU limit to measure the utilization against.
+- A step sets the bounds of every autoscaler and does not wait. The autoscaler removes replicas above a lower cap at its next decision, about every 15 seconds, and adds replicas up to a higher cap only when the load asks for them.
+- When the treatment is cleaned, it removes the autoscalers and scales every target back to its replicas from before.
+- The cluster needs the resource metrics API, usually metrics-server. Without it the autoscalers never scale, and `oxn` does not check for it.
+- The records hold the bounds, not the replicas the autoscaler ran. Add a response for those, for example `sum by (horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_current_replicas{namespace="system-under-evaluation"})` from kube-state-metrics.
 
 ### Own treatments
 

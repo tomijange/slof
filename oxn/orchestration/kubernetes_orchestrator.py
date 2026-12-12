@@ -25,7 +25,7 @@ from oxn.common.log import log_exception
 from oxn.common.settings import JAEGER_PORT, PROMETHEUS_PORT
 from oxn.models.experiment_spec import ExperimentSpec, ServiceReference, Services
 from oxn.models.orchestrator import Orchestrator
-from oxn.models.workload import ContainerResources, WorkloadInstance, WorkloadSelector
+from oxn.models.workload import AutoscalerSettings, ContainerResources, WorkloadInstance, WorkloadSelector
 from oxn.orchestration.cluster_proxy import ClusterProxy
 from oxn.orchestration.deployment import Deployment
 from oxn.orchestration.kubernetes_objects import name_and_namespace, pod_containers, pod_selector
@@ -46,6 +46,9 @@ OTEL_COLLECTOR = WorkloadSelector(
 """The SUE's OpenTelemetry collector, whose ConfigMap the sampling values are written to"""
 
 
+MANAGED_BY = {"app.kubernetes.io/managed-by": "oxn"}
+"""The label of objects oxn creates, such as the HorizontalPodAutoscalers of set_autoscaler"""
+
 SERVICE_MONITOR = {"group": "monitoring.coreos.com", "version": "v1", "plural": "servicemonitors"}
 """The API of the ServiceMonitors of the Prometheus operator"""
 
@@ -58,6 +61,7 @@ class KubernetesOrchestrator(Orchestrator):
         self.kube_client = client.CoreV1Api()
         self.api_client = client.AppsV1Api()
         self.custom_client = client.CustomObjectsApi()
+        self.autoscaling_client = client.AutoscalingV2Api()
         self.cluster_proxy = ClusterProxy()
         """HTTP access to pods and services, which are not routable from outside the cluster"""
         self.required_services = self.experiment_config.experiment.sue.required
@@ -418,6 +422,129 @@ class KubernetesOrchestrator(Orchestrator):
             f"Resources of container {found.name} of deployment {deployment_name} set to "
             f"requests {resources.requests or 'none'} and limits {resources.limits or 'none'}"
         )
+
+    def _autoscalers(self, deployment: V1Deployment) -> List[client.V2HorizontalPodAutoscaler]:
+        """The HorizontalPodAutoscalers in the namespace of a deployment that scale it"""
+        name, namespace = name_and_namespace(deployment)
+        try:
+            found = self.autoscaling_client.list_namespaced_horizontal_pod_autoscaler(namespace)
+        except ApiException as e:
+            raise OrchestratorException(
+                message=f"Error while reading the HorizontalPodAutoscalers in namespace {namespace}: {e.body}",
+                explanation=str(e),
+            )
+        return [
+            hpa
+            for hpa in found.items
+            if hpa.spec is not None
+            and hpa.spec.scale_target_ref.kind == "Deployment"
+            and hpa.spec.scale_target_ref.name == name
+        ]
+
+    def get_autoscaler(self, workload: WorkloadSelector) -> Optional[AutoscalerSettings]:
+        autoscalers = self._autoscalers(self.get_workload_deployment(workload))
+        if not autoscalers:
+            return None
+        spec = autoscalers[0].spec
+        utilization = None
+        for metric in spec.metrics or []:
+            resource = metric.resource
+            if metric.type == "Resource" and resource is not None and resource.name == "cpu":
+                if resource.target.type == "Utilization":
+                    utilization = resource.target.average_utilization
+        scale_down = spec.behavior.scale_down if spec.behavior is not None else None
+        return AutoscalerSettings(
+            # Kubernetes runs at least one replica if the spec sets no minimum
+            min_replicas=spec.min_replicas if spec.min_replicas is not None else 1,
+            max_replicas=spec.max_replicas,
+            cpu_utilization=utilization,
+            scale_down_stabilization=(
+                float(scale_down.stabilization_window_seconds)
+                if scale_down is not None and scale_down.stabilization_window_seconds is not None
+                else None
+            ),
+        )
+
+    def set_autoscaler(self, workload: WorkloadSelector, settings: AutoscalerSettings) -> None:
+        """Create or replace a HorizontalPodAutoscaler named after the deployment, labelled as oxn's"""
+        deployment = self.get_workload_deployment(workload)
+        name, namespace = name_and_namespace(deployment)
+        if settings.cpu_utilization is None:
+            raise OrchestratorException(
+                message=f"The autoscaler of the deployment with {workload} needs a CPU utilization to scale by",
+                explanation="SLOF only creates HorizontalPodAutoscalers that scale by CPU utilization",
+            )
+        behavior = None
+        if settings.scale_down_stabilization is not None:
+            behavior = client.V2HorizontalPodAutoscalerBehavior(
+                scale_down=client.V2HPAScalingRules(
+                    stabilization_window_seconds=round(settings.scale_down_stabilization)
+                )
+            )
+        body = client.V2HorizontalPodAutoscaler(
+            api_version="autoscaling/v2",
+            kind="HorizontalPodAutoscaler",
+            metadata=client.V1ObjectMeta(name=name, namespace=namespace, labels=dict(MANAGED_BY)),
+            spec=client.V2HorizontalPodAutoscalerSpec(
+                scale_target_ref=client.V2CrossVersionObjectReference(
+                    api_version="apps/v1", kind="Deployment", name=name
+                ),
+                min_replicas=settings.min_replicas,
+                max_replicas=settings.max_replicas,
+                metrics=[
+                    client.V2MetricSpec(
+                        type="Resource",
+                        resource=client.V2ResourceMetricSource(
+                            name="cpu",
+                            target=client.V2MetricTarget(
+                                type="Utilization", average_utilization=settings.cpu_utilization
+                            ),
+                        ),
+                    )
+                ],
+                behavior=behavior,
+            ),
+        )
+        existing = [str(hpa.metadata.name) for hpa in self._autoscalers(deployment) if hpa.metadata is not None]
+        if any(other != name for other in existing):
+            raise OrchestratorException(
+                message=f"The deployment with {workload} already has a HorizontalPodAutoscaler: {', '.join(existing)}",
+                explanation="Two autoscalers of one deployment would fight over its replicas",
+            )
+        try:
+            if existing:
+                self.autoscaling_client.replace_namespaced_horizontal_pod_autoscaler(name, namespace, body)
+            else:
+                self.autoscaling_client.create_namespaced_horizontal_pod_autoscaler(namespace, body)
+        except ApiException as e:
+            raise OrchestratorException(
+                message=f"Error while setting the HorizontalPodAutoscaler of the deployment with {workload}: {e.body}",
+                explanation=str(e),
+            )
+        logger.info(
+            f"HorizontalPodAutoscaler of deployment {name} set to {settings.min_replicas}-{settings.max_replicas} "
+            f"replicas at {settings.cpu_utilization}% CPU"
+        )
+
+    def remove_autoscaler(self, workload: WorkloadSelector) -> None:
+        deployment = self.get_workload_deployment(workload)
+        name, namespace = name_and_namespace(deployment)
+        for hpa in self._autoscalers(deployment):
+            labels = (hpa.metadata.labels if hpa.metadata is not None else None) or {}
+            if hpa.metadata is None or hpa.metadata.name != name or not MANAGED_BY.items() <= labels.items():
+                # not one set_autoscaler created
+                continue
+            try:
+                self.autoscaling_client.delete_namespaced_horizontal_pod_autoscaler(name, namespace)
+            except ApiException as e:
+                if e.status == 404:
+                    continue
+                raise OrchestratorException(
+                    message=f"Error while removing the HorizontalPodAutoscaler of the deployment with {workload}: "
+                    f"{e.body}",
+                    explanation=str(e),
+                )
+            logger.info(f"HorizontalPodAutoscaler of deployment {name} removed")
 
     def _container(self, deployment: V1Deployment, name: Optional[str]) -> client.V1Container:
         """The container of the pod template with a name, by default the main container"""

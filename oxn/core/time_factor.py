@@ -6,7 +6,8 @@ Connection: Applied by validation.load_variants to every variant after it is par
     the faster spec.
 
 Times of the SUE stay as written, such as a network delay or a metrics export interval, and so do the trace times of
-carbon_autoscale: replayed over a shorter time, the trace runs faster. Deployment and orchestration timeouts stay too.
+carbon_autoscale: replayed over a shorter time, the trace runs faster. The scale-down stabilization of its autoscalers
+in mode hpa is divided by the factor. Deployment and orchestration timeouts stay too.
 """
 
 from typing import Optional

@@ -47,7 +47,7 @@
   "$defs": {
     "BandSettings": {
       "additionalProperties": false,
-      "description": "What a target runs with in a band: its replicas, and the requests and limits of its container",
+      "description": "What a target runs with in a band: its replicas, and the requests and limits of its container, or in mode hpa the\nmost replicas its autoscaler may set",
       "properties": {
         "replicas": {
           "anyOf": [
@@ -71,6 +71,29 @@
           ],
           "title": "Replicas",
           "description": "The replicas, by default the ones before the treatment"
+        },
+        "max_replicas": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Mode hpa only: the most replicas the autoscaler of the target may set",
+              "title": "Max Replicas"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Max Replicas",
+          "description": "Mode hpa only: the most replicas the autoscaler of the target may set"
         },
         "requests": {
           "anyOf": [
@@ -330,6 +353,45 @@
           ],
           "title": "Policy",
           "description": "The bands, ordered by below. The first band whose below is above the intensity applies to every target"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "default": "replicas",
+              "description": "replicas: the bands set replicas, requests and limits, open loop. hpa: every target gets a load-based autoscaler\nby hpa, and the bands set its max_replicas",
+              "enum": [
+                "replicas",
+                "hpa"
+              ],
+              "title": "Mode",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Mode",
+          "description": "replicas: the bands set replicas, requests and limits, open loop. hpa: every target gets a load-based autoscaler\nby hpa, and the bands set its max_replicas"
+        },
+        "hpa": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/HpaSettings"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The autoscaler of every target, mode hpa only"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The autoscaler of every target, mode hpa only"
         }
       },
       "required": [
@@ -1708,6 +1770,68 @@
       "title": "HelmRelease",
       "type": "object"
     },
+    "HpaSettings": {
+      "additionalProperties": false,
+      "description": "The load-based autoscaler every target gets in mode hpa, a HorizontalPodAutoscaler on Kubernetes\n\nThe bands of the policy set its max_replicas, as the carbon-aware KEDA operator sets the maxReplicaCount of a\nScaledObject. Between min_replicas and the cap of the band, it scales by CPU utilization.",
+      "properties": {
+        "cpu_utilization": {
+          "anyOf": [
+            {
+              "description": "The target mean CPU use of a target's pods, in percent of their CPU request. Above 100 is allowed, as a pod may\nuse more than its request up to its limit",
+              "minimum": 1,
+              "title": "Cpu Utilization",
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Cpu Utilization",
+          "description": "The target mean CPU use of a target's pods, in percent of their CPU request. Above 100 is allowed, as a pod may\nuse more than its request up to its limit"
+        },
+        "min_replicas": {
+          "anyOf": [
+            {
+              "default": 1,
+              "description": "The fewest replicas of every target, unless the target sets its own",
+              "minimum": 1,
+              "title": "Min Replicas",
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Min Replicas",
+          "description": "The fewest replicas of every target, unless the target sets its own"
+        },
+        "scale_down_stabilization": {
+          "anyOf": [
+            {
+              "default": "5m",
+              "description": "How far back the autoscaler looks before it removes replicas, real time. 5m is the default of Kubernetes",
+              "examples": [
+                "90s",
+                "1m30s"
+              ],
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Scale Down Stabilization",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Scale Down Stabilization",
+          "description": "How far back the autoscaler looks before it removes replicas, real time. 5m is the default of Kubernetes"
+        }
+      },
+      "required": [
+        "cpu_utilization"
+      ],
+      "title": "HpaSettings",
+      "type": "object"
+    },
     "ImageBuild": {
       "additionalProperties": false,
       "description": "A container image built with docker buildx and made available to the cluster, as one deployment step\n\nThe step only builds and delivers the image. A treatment such as deployment_image, or the values of a Helm step,\nmakes pods use it.",
@@ -2832,6 +2956,29 @@
           "title": "Replicas",
           "description": "The replicas, by default the ones before the treatment"
         },
+        "max_replicas": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Mode hpa only: the most replicas the autoscaler of the target may set",
+              "title": "Max Replicas"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Max Replicas",
+          "description": "Mode hpa only: the most replicas the autoscaler of the target may set"
+        },
         "requests": {
           "anyOf": [
             {
@@ -2976,7 +3123,7 @@
                 }
               ],
               "default": null,
-              "description": "The container whose resources change, by default the first container of the pod template",
+              "description": "The container whose resources change, or in mode hpa whose CPU request the autoscaler scales by, by default the\nfirst container of the pod template",
               "title": "Container"
             },
             {
@@ -2984,7 +3131,30 @@
             }
           ],
           "title": "Container",
-          "description": "The container whose resources change, by default the first container of the pod template"
+          "description": "The container whose resources change, or in mode hpa whose CPU request the autoscaler scales by, by default the\nfirst container of the pod template"
+        },
+        "min_replicas": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Mode hpa only: the fewest replicas the autoscaler of this target may set, by default hpa.min_replicas",
+              "title": "Min Replicas"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Min Replicas",
+          "description": "Mode hpa only: the fewest replicas the autoscaler of this target may set, by default hpa.min_replicas"
         },
         "overrides": {
           "anyOf": [

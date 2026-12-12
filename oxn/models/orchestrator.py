@@ -14,7 +14,7 @@ import requests
 from urllib3.util import Retry
 
 from oxn.models.experiment_spec import ServiceReference
-from oxn.models.workload import ContainerResources, WorkloadInstance, WorkloadSelector
+from oxn.models.workload import AutoscalerSettings, ContainerResources, WorkloadInstance, WorkloadSelector
 
 
 class Orchestrator(ABC):
@@ -121,6 +121,27 @@ class Orchestrator(ABC):
 
         The container gets exactly these requests and limits, resources missing from them are removed. Replaces the
         copies of the workload. wait_for_rollout waits until every copy runs with them.
+        """
+
+    @abstractmethod
+    def get_autoscaler(self, workload: WorkloadSelector) -> Optional[AutoscalerSettings]:
+        """Return the load-based autoscaler of a workload, None if it has none"""
+
+    @abstractmethod
+    def set_autoscaler(self, workload: WorkloadSelector, settings: AutoscalerSettings) -> None:
+        """
+        Give a workload a load-based autoscaler with these settings, or change the one set_autoscaler gave it
+
+        From then on the autoscaler sets the replicas of the workload, and scale should not be called. Returns right
+        away: the autoscaler changes the replicas when it next decides, not when this returns.
+        """
+
+    @abstractmethod
+    def remove_autoscaler(self, workload: WorkloadSelector) -> None:
+        """
+        Remove the autoscaler set_autoscaler gave a workload, if there is one
+
+        The workload keeps the replicas the autoscaler last set, so call scale afterwards to set them.
         """
 
     @abstractmethod

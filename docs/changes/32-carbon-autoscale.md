@@ -104,7 +104,7 @@ Since [change 34](34-sqlite-results.md), records go to the `treatment_record` ta
 
 | Limitation | Status |
 |---|---|
-| Open loop only. A mode where the curve sets the bounds of a Horizontal Pod Autoscaler, which reacts to load, would be closer to real carbon-aware scalers but not deterministic. | Open |
+| Open loop only. A mode where the curve sets the bounds of a Horizontal Pod Autoscaler, which reacts to load, would be closer to real carbon-aware scalers but not deterministic. | Resolved by [change 37](37-carbon-hpa.md): mode `hpa` |
 | A treatment with steps holds the load stage until its last step, so a fault cannot run on top of the replay. | Open |
 | A band sets absolute values, the same for every target unless overridden. Factors of each target's own size are not supported. | By design, the demo's services have no CPU limits to scale |
 | Replayed faster than real time, the emissions compare policies. They are not the emissions of a real day. | By design |

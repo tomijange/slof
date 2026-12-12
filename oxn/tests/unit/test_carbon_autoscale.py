@@ -14,7 +14,7 @@ from oxn.core.runner import ExperimentRunner
 from oxn.core.validation import validate_syntax
 from oxn.models.experiment_spec import TreatmentDescription
 from oxn.models.orchestrator import Orchestrator
-from oxn.models.workload import ContainerResources, WorkloadSelector
+from oxn.models.workload import AutoscalerSettings, ContainerResources, WorkloadSelector
 from oxn.tests.unit.spec_mocks import experiment_spec_mock
 from oxn.treatments.workload.carbon_autoscale import CarbonAutoscaleParams, CarbonAutoscaleTreatment
 
@@ -146,7 +146,7 @@ class PolicyTest(unittest.TestCase):
             ({"policy": [{"below": 100, "replicas": 1}]}, "last band of the policy has no below"),
             ({"policy": [{"replicas": 1}, {"replicas": 2}]}, "but the last needs below"),
             ({"policy": [{"below": 300, "replicas": 1}, {"below": 100, "replicas": 2}, {}]}, "have to increase"),
-            ({"policy": [{"below": 100}, {}]}, "has to set replicas, requests or limits"),
+            ({"policy": [{"below": 100}, {}]}, "has to set replicas, max_replicas, requests or limits"),
             ({"policy": [{"requests": {"cpu": "2"}, "limits": {"cpu": "1"}}]}, "cpu request 2 is above its limit 1"),
             ({"targets": []}, "targets"),
             ({"targets": [two[0], two[0]]}, "Target recommendation is listed twice"),
@@ -408,6 +408,141 @@ class TreatmentTest(unittest.TestCase):
         self.assertFalse(at_six.ready_at.isna().any())
         self.assertTrue(records[~records.change].ready_at.isna().all())
         self.assertEqual(str(records.index[0]), "2023-11-14 22:13:20+00:00")
+
+
+HPA_POLICY = [{"below": 150, "max_replicas": 3}, {"below": 300, "max_replicas": 2}, {"max_replicas": 1}]
+HPA: Dict[str, Any] = {"mode": "hpa", "hpa": {"cpu_utilization": 70}, "policy": HPA_POLICY}
+
+
+def autoscaler(max_replicas: int, min_replicas: int = 1) -> AutoscalerSettings:
+    return AutoscalerSettings(min_replicas, max_replicas, 70, 300.0)
+
+
+class HpaModeTest(unittest.TestCase):
+    def _treatment(self, orchestrator, **changes):
+        return CarbonAutoscaleTreatment(params=params(**{**HPA, **changes}), name="carbon", orchestrator=orchestrator)
+
+    def _error(self, **changes) -> str:
+        with self.assertRaises(ValueError) as raised:
+            CarbonAutoscaleParams.model_validate(params(**{**HPA, **changes}))
+        return str(raised.exception)
+
+    def test_bad_hpa_params_are_rejected(self):
+        cases = [
+            ({"hpa": None}, "Mode hpa needs hpa"),
+            ({"policy": [{"below": 150, "max_replicas": 3}, {"replicas": 2}]}, "mode hpa only sets max_replicas"),
+            ({"policy": [{"below": 150, "max_replicas": 3}, {"limits": {"cpu": "1"}}]}, "mode hpa only sets"),
+            ({"policy": [{"below": 150, "max_replicas": 3}, {}]}, "Target recommendation in band 1: mode hpa needs"),
+            (
+                {"targets": [{"label": "recommendation", "min_replicas": 2}]},
+                "Target recommendation in band 2: max_replicas 1 is below min_replicas 2",
+            ),
+            ({"hpa": {"cpu_utilization": 0}}, "cpu_utilization"),
+            ({"mode": "replicas", "policy": POLICY}, "hpa only applies to mode hpa"),
+            ({"mode": "replicas", "hpa": None, "policy": HPA_POLICY}, "max_replicas only applies to mode hpa"),
+            (
+                {"mode": "replicas", "hpa": None, "policy": POLICY, "targets": [{"label": "ad", "min_replicas": 2}]},
+                "min_replicas only applies to mode hpa",
+            ),
+        ]
+        for changes, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(expected, self._error(**changes))
+
+    def test_targets_and_overrides_set_their_own_bounds(self):
+        targets = [
+            {"label": "recommendation"},
+            {"label": "frontend-proxy", "min_replicas": 2, "overrides": [{"max_replicas": 4}, {}, {"max_replicas": 2}]},
+        ]
+        policy = CarbonAutoscaleParams.model_validate(params(**{**HPA, "targets": targets}))
+        self.assertEqual(policy.autoscaler(0, 2), autoscaler(1))
+        self.assertEqual(policy.autoscaler(1, 0), autoscaler(4, 2))
+        self.assertEqual(policy.autoscaler(1, 1), autoscaler(2, 2))
+
+    def test_steps_set_the_bounds_of_every_autoscaler_without_waiting(self):
+        sue = orchestrator(replicas=2)
+        sue.get_autoscaler.return_value = None
+        treatment = self._treatment(sue, targets=TWO_TARGETS)
+        self.assertTrue(treatment.preconditions())
+        treatment.inject()
+        steps = treatment.steps()
+        self.assertEqual([(s.offset, s.target) for s in steps], [(0, 2), (360, 1), (720, 0), (1080, 2)])
+        self.assertTrue(steps[1].description.endswith("band 1: at most 2 replicas for 2 targets"))
+        for step in steps[:3]:
+            treatment.apply_step(step)
+        self.assertEqual(
+            sue.set_autoscaler.call_args_list,
+            [
+                mock.call(WORKLOAD, autoscaler(1)),
+                mock.call(FRONTEND, autoscaler(1)),
+                mock.call(WORKLOAD, autoscaler(2)),
+                mock.call(FRONTEND, autoscaler(2)),
+                mock.call(WORKLOAD, autoscaler(3)),
+                mock.call(FRONTEND, autoscaler(3)),
+            ],
+        )
+        self.assertEqual(changes(sue), [])
+        self.assertEqual(set(treatment.applied[360][1]), {0, 1})
+        self.assertEqual(treatment.messages, [])
+
+    def test_clean_removes_the_autoscalers_and_scales_back(self):
+        sue = orchestrator(replicas=2)
+        treatment = self._treatment(sue, targets=TWO_TARGETS)
+        treatment.inject()
+        treatment.apply_step(treatment.steps()[0])
+        # what the autoscalers left
+        sue.scale(WORKLOAD, 1)
+        sue.scale(FRONTEND, 3)
+        sue.reset_mock()
+        treatment.clean()
+        self.assertEqual(
+            [call for call in sue.mock_calls if call[0] in ("remove_autoscaler", "scale", "wait_for_rollout")],
+            [
+                mock.call.remove_autoscaler(WORKLOAD),
+                mock.call.remove_autoscaler(FRONTEND),
+                mock.call.scale(FRONTEND, 2),
+                wait(FRONTEND),
+                mock.call.scale(WORKLOAD, 2),
+                wait(WORKLOAD),
+            ],
+        )
+        sue.set_resources.assert_not_called()
+
+    def test_preconditions_need_no_autoscaler_and_a_cpu_request_or_limit(self):
+        sue = orchestrator()
+        sue.get_autoscaler.return_value = autoscaler(5)
+        sue.get_resources.return_value = ContainerResources(limits={"memory": "256Mi"})
+        treatment = self._treatment(sue)
+        self.assertFalse(treatment.preconditions())
+        self.assertIn("already has an autoscaler", treatment.messages[0])
+        self.assertIn("has no CPU request or limit", treatment.messages[1])
+        sue.get_autoscaler.return_value = None
+        sue.get_resources.return_value = ContainerResources(limits={"cpu": "300m"})
+        treatment = self._treatment(sue)
+        self.assertTrue(treatment.preconditions())
+
+    def test_a_failing_autoscaler_does_not_stop_the_others(self):
+        sue = orchestrator()
+        sue.set_autoscaler.side_effect = lambda workload, settings: (
+            (_ for _ in ()).throw(OrchestratorException(message="Forbidden")) if workload == WORKLOAD else None
+        )
+        treatment = self._treatment(sue, targets=TWO_TARGETS)
+        treatment.inject()
+        treatment.apply_step(treatment.steps()[0])
+        self.assertEqual(sue.set_autoscaler.call_count, 2)
+        self.assertEqual(set(treatment.applied[0][1]), {1})
+        self.assertIn("Forbidden", treatment.messages)
+
+    def test_records_hold_the_bounds_instead_of_replicas(self):
+        treatment = self._treatment(orchestrator())
+        treatment.start = 1_700_000_000.0
+        treatment.inject()
+        treatment.apply_step(treatment.steps()[0])
+        records = treatment.records()
+        assert records is not None
+        first = records.iloc[0]
+        self.assertEqual((first.replicas, first.min_replicas, first.max_replicas), (None, 1, 1))
+        self.assertEqual(first.intensity, 320)
 
 
 class RunnerStepTest(unittest.TestCase):

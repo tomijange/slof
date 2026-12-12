@@ -8,6 +8,7 @@ This guide takes you from a fresh checkout to a finished experiment on a Kuberne
 - `kubectl` with access to a cluster
 - [Helm](https://helm.sh/docs/intro/install/)
 - A cluster with real hardware energy counters, if you want Kepler data
+- metrics-server or another provider of the resource metrics API, if you use `carbon_autoscale` in mode `hpa`
 
 Run `oxn setup` from the repository root, because it reads its values from `deployments/`. Paths in experiment specs are relative to the spec file.
 
