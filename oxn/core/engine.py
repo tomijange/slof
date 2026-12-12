@@ -293,7 +293,7 @@ class Engine:
             self.run_dashboard.start()
         on_change = self.run_dashboard.update if self.run_dashboard is not None else None
         self.runner.run_load_treatments(on_change=on_change)
-        self.runner.clean_treatments()
+        self.runner.clean_treatments(stage="load")
         self.runner.experiment_end = utc_timestamp()
         self.runner.observer.experiment_end = self.runner.experiment_end
         if self.run_dashboard is not None:
@@ -302,8 +302,10 @@ class Engine:
         self.runner.observe_response_variables()
         self._finish_dashboard()
         self.generator.stop()
-        self._enter(Phase.STORING)
         logger.info("Stopped load generation")
+        # the setup treatments define the variant, so they stay until no request reaches the SUE any more
+        self.runner.clean_treatments(stage="setup")
+        self._enter(Phase.STORING)
         self._store(run_id)
         self.teardown()
 

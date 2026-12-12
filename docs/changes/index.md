@@ -42,6 +42,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 35-in-cluster-locust-only
 36-slo-evaluation
 37-carbon-hpa
+39-setup-treatments-outlast-the-load
 ```
 
 ## In order
@@ -85,6 +86,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 35 | [In-cluster Locust only](35-in-cluster-locust-only.md) | Locust always runs in the cluster and `loadgen.target` is required. `oxn` no longer imports Locust or gevent and does not patch the standard library. `file_load_generator.py` is removed |
 | 36 | [SLOs and evaluation](36-slo-evaluation.md) | A spec names OpenSLO v1 files in `slos`. `oxn` records the queries of their SLIs and stores the files. `slof evaluate` evaluates every run against them and the costs of `evaluation`, and writes optimized SLOs for the variants on the Pareto front of objectives against costs |
 | 37 | [Carbon-aware bounds of a load-based autoscaler](37-carbon-hpa.md) | `carbon_autoscale` in mode `hpa` gives every target a HorizontalPodAutoscaler by CPU utilization and sets only its `max_replicas` per band, as the carbon-aware KEDA operator does. The orchestrator can read, set and remove the autoscaler of a workload |
+| 39 | [Setup treatments outlast the load](39-setup-treatments-outlast-the-load.md) | Setup treatments stay in place until Locust has stopped, so reverting a variant's image no longer fails requests at the end of the load. Load treatments are still cleaned under load |
 
 ## GOXN and now
 
@@ -102,7 +104,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Images of the SUE | The images the charts name, local images built and delivered by hand | `image` deployment steps build and push or import them, `deployment_image` swaps the image of a container | [27](27-deployment-image-treatment.md#the-treatment), [28](28-image-deployment-step.md#the-image-step) | [Deployments](../deployments.md#images), [Experiments](../experiments.md#built-in-treatments) |
 | Resources of the SUE | The requests and limits the charts set | `deployment_resources` changes the CPU and memory requests and limits of a container | [30](30-deployment-resources-treatment.md#the-treatment) | [Experiments](../experiments.md#parameters) |
 | Run order on Kubernetes | Compile-time treatments, then deploy | Deploy, then setup treatments | [3](03-deployment-section.md#changed-run-order-on-kubernetes), [31](31-treatment-stages.md#the-runner-owns-the-timing) | [Architecture](../architecture.md#one-experiment-run) |
-| Treatment timing | Fixed by the class with `is_runtime()`. Runtime treatments one after another, each sleeping for its `duration` param | `stage`, `wait` and `duration` per spec entry, applied by the runner. Any treatment in either stage, sequences and stacked treatments, cleaned last one first | [31](31-treatment-stages.md#stage-wait-and-duration) | [Experiments](../experiments.md#when-treatments-run) |
+| Treatment timing | Fixed by the class with `is_runtime()`. Runtime treatments one after another, each sleeping for its `duration` param | `stage`, `wait` and `duration` per spec entry, applied by the runner. Any treatment in either stage, sequences and stacked treatments, cleaned last one first, setup treatments after the load stopped | [31](31-treatment-stages.md#stage-wait-and-duration), [39](39-setup-treatments-outlast-the-load.md#cleaning-by-stage) | [Experiments](../experiments.md#when-treatments-run) |
 | Carbon-aware scaling | Not possible | `carbon_autoscale` replays a fixed intensity curve and scales the services of the application by shared bands with overrides, with its records in the database: open loop in mode `replicas`, or as the `max_replicas` of a HorizontalPodAutoscaler per service in mode `hpa` | [32](32-carbon-autoscale.md#the-treatment), [37](37-carbon-hpa.md#mode-hpa) | [Experiments](../experiments.md#carbon-aware-scaling) |
 | Cluster access | Direct HTTP to pod and cluster IPs, `oxn` inside the cluster network | Kubernetes API server proxy | [4](04-api-server-proxy.md#the-cluster-proxy) | [Deployments](../deployments.md#reaching-the-cluster-network) |
 | Cluster setup | `setup/*.sh` and README commands | `oxn setup`, no `setup/` folder | [5](05-oxn-setup.md#the-command), [14](14-remove-setup-scripts.md#setup-scripts) | [Getting started](../getting-started.md#prepare-the-cluster) |

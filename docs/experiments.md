@@ -272,7 +272,7 @@ treatments:
       params: { namespace: system-under-evaluation, label_selector: app.kubernetes.io/name, label: recommendation, interface: eth0, delay_time: 45ms }
 ```
 
-When the last load treatment is done, `oxn` cleans every treatment still in place, the last one injected first: here `more_cpu`, then `scale_to_2`, then `sampling`. Two treatments that change the same deployment therefore restore it step by step to its state before the first one. The response windows end `right_window` after this cleanup.
+When the last load treatment is done, `oxn` cleans the load treatments still in place, the last one injected first: here `more_cpu`, then `scale_to_2`. Two treatments that change the same deployment therefore restore it step by step to its state before the first one. The response windows end `right_window` after this cleanup. The setup treatments, here `sampling`, stay until Locust has stopped. They are part of the variant, and reverting one while the load runs, such as rolling back an image, would fail requests that belong to no variant.
 
 `wait` and `duration` count from when `inject` returns. `scale_deployment`, `deployment_image`, `deployment_resources`, `kubernetes_otel_metrics_interval` and `security_context_kubernetes` return when the rollout is done: every replica runs the new state and is available. They fail after 300 seconds and add a message to the run. `kubernetes_kill` picks the pods it kills when it is injected, from the ones running then, so it sees the replicas of an earlier scale step.
 

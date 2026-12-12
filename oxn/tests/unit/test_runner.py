@@ -107,6 +107,19 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(self.runner.applied, [])
         self.assertIsNotNone(setup.end)
 
+    def test_the_load_stage_is_cleaned_before_the_setup_stage(self):
+        setup = self.add("resources", stage="setup")
+        self.add("scale_2")
+        self.runner.apply_setup_treatments()
+        self.runner.run_load_treatments()
+        self.events.clear()
+        self.runner.clean_treatments(stage="load")
+        self.assertEqual(self.events, [("clean", "scale_2")])
+        self.assertEqual(self.runner.applied, [setup])
+        self.runner.clean_treatments(stage="setup")
+        self.assertEqual(self.events, [("clean", "scale_2"), ("clean", "resources")])
+        self.assertEqual(self.runner.applied, [])
+
     def test_on_change_is_called_when_each_load_treatment_starts_and_ends(self):
         treatment = self.add("fault", duration="1m")
         seen = []

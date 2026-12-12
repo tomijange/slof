@@ -176,11 +176,22 @@ class ExperimentRunner:
             if on_change is not None:
                 on_change()
 
-    def clean_treatments(self) -> None:
-        """Clean every treatment that is still in place, the last one injected first"""
-        if self.applied:
-            logger.info("Cleaning the treatments that are still in place")
-        for treatment in reversed(list(self.applied)):
+    def clean_treatments(self, stage: Optional[TreatmentStage] = None) -> None:
+        """
+        Clean every treatment that is still in place, or only those of a stage, the last one injected first
+
+        The engine cleans the load treatments when they end and the setup treatments only after the load stopped:
+        a setup treatment is part of the variant, and reverting it while the load runs, such as rolling back an
+        image, would fail requests that belong to no variant.
+        """
+        cleaning = [
+            treatment
+            for treatment in reversed(list(self.applied))
+            if stage is None or self.descriptions[treatment.name].stage == stage
+        ]
+        if cleaning:
+            logger.info(f"Cleaning the {stage + ' ' if stage else ''}treatments that are still in place")
+        for treatment in cleaning:
             self._clean(treatment, on_change=None)
 
     def observe_response_variables(self) -> None:

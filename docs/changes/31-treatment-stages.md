@@ -153,6 +153,8 @@ The `empty` and `delay` entries of every spec in `experiments/` move `duration` 
 - `clean_treatments` cleans what is still in place, the last one injected first, setup treatments included,
 - `on_change` fires when a load treatment starts and ends.
 
+> **Note:** Since [change 39](39-setup-treatments-outlast-the-load.md), the engine cleans the setup treatments only after Locust stopped.
+
 `test_command_line.py` checks that `--randomize` is rejected and not read as `--randomize-variants`.
 
 `oxn/tests/unit/test_orchestrator_interface.py` checks that `scale` waits for the rollout, that `scale_deployment` scales back to the replicas before and does nothing on clean if it could not read them, and that `kubernetes_kill` only needs the deployment to exist before the load, picks running pods when it is injected, also after the pods changed, and kills none if too few run.

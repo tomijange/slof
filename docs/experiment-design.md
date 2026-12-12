@@ -77,11 +77,12 @@ flowchart TD
     ready --> load["Start Locust: t = 0"]
     load --> left["Wait for the longest left window<br/>7 minutes under load"]
     left --> runtime["Run the load treatments one after another<br/>empty or delay, 60 minutes"]
-    runtime --> clean["Clean the treatments still in place"]
+    runtime --> clean["Clean the load treatments still in place"]
     clean --> right["Wait for the longest right window<br/>2 minutes"]
     right --> observe["Query every response for its window"]
     observe --> stop["Stop Locust"]
-    stop --> store["Write the responses, treatments and Locust statistics to the database"]
+    stop --> cleansetup["Clean the setup treatments"]
+    cleansetup --> store["Write the responses, treatments and Locust statistics to the database"]
     store --> teardown["Tear down, unless --keep-sue"]
 ```
 
@@ -109,9 +110,9 @@ gantt
 | −7 min | Most response windows start. The load is not running yet. If deploying took less than 7 minutes, this part also covers the time before the SUE existed. |
 | 0 | Locust starts and spawns 500 users at 50 per second, so all users run after 10 seconds |
 | 0 to 7 min | `oxn` waits for the longest left window. The SUE runs under load with no load treatment. |
-| 7 to 67 min | The load treatment runs: 60 minutes of `empty`, or 60 minutes of `delay`. Then `oxn` cleans the setup treatments |
+| 7 to 67 min | The load treatment runs: 60 minutes of `empty`, or 60 minutes of `delay`. Then `oxn` cleans the load treatments still in place |
 | 67 to 69 min | `oxn` waits for the longest right window |
-| about 69 min | `oxn` queries all responses, then stops Locust. Locust's `run_time` of 70 minutes is only an upper limit. |
+| about 69 min | `oxn` queries all responses, then stops Locust and cleans the setup treatments. Locust's `run_time` of 70 minutes is only an upper limit. |
 
 ### Windows and treatment times
 
