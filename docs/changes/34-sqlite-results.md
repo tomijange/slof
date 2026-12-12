@@ -42,6 +42,8 @@ The duplicate column named after the response, which only the t-test used, is go
 | `slof/models.py` | One model per table: `Experiment`, `Run`, `Treatment`, `TreatmentRecord`, `Response`, `MetricSample`, `Span`, `LoadgenStat`. `RunStatus` and `ResponseType` are enums stored as their values. Relationships such as `Experiment.runs`, `Run.responses`, `Response.samples` and `Treatment.records` |
 | `slof/database.py` | `connect(path, read_only=False)`, which turns on foreign keys, writes JSON without NaN and numpy types, and creates missing tables unless `read_only` |
 
+[Change 36](36-slo-evaluation.md) adds `slof/openslo.py`, `slof/evaluation/`, the `slof` command and the table `slo_document`.
+
 The columns that name a response or treatment are `response_name` and `treatment_name`, so the relationships can be called `response` and `treatment`. Every table has a primary key, as the ORM needs: `treatment` and `response` by run and name, the others an `id`.
 
 **Why.** The evaluation should work with the same classes `oxn` writes, instead of repeating table and column names. Importing anything from `oxn` loads the engine, the treatments and the Kubernetes client, which a notebook does not need. Before [change 35](35-in-cluster-locust-only.md), it also patched the standard library with gevent. A package that does not import `oxn` avoids that. SQLAlchemy is typed, so `ty` checks the models, and `pandas.read_sql` takes its queries.
@@ -74,11 +76,11 @@ The title and Run panel name the run as `experiment 3 run 12`. The uid and Confi
 
 | Limitation | Status |
 |---|---|
-| There is no evaluation package yet. The notebooks in `evaluation/` read `store.h5`. | Open |
+| There is no evaluation package yet. The notebooks in `evaluation/` read `store.h5`. | Resolved by [change 36](36-slo-evaluation.md): `slof evaluate`. The notebooks still read `store.h5` |
 | Runs in different database files can have the same ids. Merging files needs new ids. | By design |
 | A run whose process is killed stays `running`. | Open |
 | Treatments are only stored when a run reaches the `storing` phase, so a failed run has no rows in `treatment`. | Open |
-| The `experiment` row keeps the spec, but not the treatments of `--extend` or the files the spec refers to. | Open |
+| The `experiment` row keeps the spec, but not the treatments of `--extend` or the files the spec refers to. | Partly resolved by [change 36](36-slo-evaluation.md#the-slos-section): the OpenSLO files are stored in `slo_document` |
 | There are no migrations. `connect` creates missing tables but does not change existing ones, so a changed model needs a new file or a migration by hand. | Open |
 | In the folder that contains the SLOF repository, such as the root of `slof-evaluation`, `import slof` finds the repository folder before the installed package. | Open |
 | The in-cluster Locust adds its total as an `Aggregated` row to `loadgen_stat`. | By design |

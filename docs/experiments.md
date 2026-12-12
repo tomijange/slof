@@ -123,8 +123,10 @@ experiment:
 - **`deployment`** lists what `oxn` installs before the run and removes afterwards. See [Deployments](deployments.md).
 - Paths of values files, manifests and locust files are relative to the folder of the spec file, `../` from `experiments/` to the repository root. A folder can therefore hold a spec together with copies of the files it uses.
 - **`services`** names the Jaeger and Prometheus services. `target` picks the Prometheus a response reads from: `oxn` for the external stack, `sue` for the one inside the SUE.
-- **`responses`** are the values to record. `left_window` and `right_window` set how far the observation extends before and after a treatment.
+- **`responses`** are the values to record. `left_window` and `right_window` set how far the observation extends before and after a treatment. `oxn` adds a response for every query of an SLI in `slos` and of a cost in `evaluation`, so the section can be left out when those carry all the queries.
 - **`treatments`** run in the listed order. Each one has a name, an `action`, `params` and when it runs, see [Treatments](#treatments).
+- **`slos`** names OpenSLO files. `oxn` records the queries of their SLIs and stores the files with the experiment, see [SLOs](#slos).
+- **`evaluation`** sets the window and the costs `slof evaluate` uses, see [Evaluation](#evaluation).
 - **`loadgen`** configures [Locust](tools/locust.md). `target` is required: the service the load goes to. `oxn` runs Locust inside the cluster, in `locustio/locust:2.37.9` or the image in `image`, see [Own image](tools/locust.md#own-image).
 
 ## Matrix
@@ -286,7 +288,7 @@ The package says what a treatment changes. The shipped specs run the `telemetry`
 |---|---|---|
 | `empty` | `empty.py` | Changes nothing. With a `duration`, it marks that time in the data, as a baseline |
 | `kube_probl` | `telemetry/` | Sets the collector's probabilistic sampling rate and restarts the collector. Clean keeps the rate |
-| `kubernetes_otel_metrics_interval` | `telemetry/` | Sets `OTEL_METRIC_EXPORT_INTERVAL` of a deployment. Clean keeps the interval |
+| `kubernetes_otel_metrics_interval` | `telemetry/` | Sets `OTEL_METRIC_EXPORT_INTERVAL` of a deployment. Clean keeps the interval. Only takes effect where the service's SDK reads the variable, see [Metric export interval](#metric-export-interval) |
 | `kubernetes_prometheus_interval` | `telemetry/` | Sets the global scrape interval, evaluation interval and scrape timeout of the SUE's Prometheus. Clean keeps them |
 | `delay` | `fault/` | Adds network latency to the pods of a deployment |
 | `empty_kubernetes` | `empty.py` | Like `empty`, but fails with orchestrators other than Kubernetes |
@@ -349,6 +351,22 @@ experiment:
 `duration` is not a parameter, it belongs to the entry, see [When treatments run](#when-treatments-run). A `duration` in `params` stops the run with `duration moved from params to the treatment, next to action`.
 
 Each treatment module in `oxn/treatments/fault/`, `workload/` and `telemetry/` defines its parameters as a pydantic model next to the treatment class. The shared parts, such as the time string and the deployment selector, are in `oxn/models/treatment_params.py`.
+
+### Metric export interval
+
+`kubernetes_otel_metrics_interval` sets `OTEL_METRIC_EXPORT_INTERVAL` on a deployment and waits for the rollout. Whether the interval changes depends on the service's SDK. A service that builds its metric reader in code without an interval ignores the variable, and the treatment only restarts it. `oxn` does not notice this.
+
+The frontend of the OpenTelemetry Demo is one, in 3.1.0 and on the demo's main branch. Its `Instrumentation.js` passes its own `PeriodicExportingMetricReader` to `NodeSDK`. The reader's constructor has a fixed default of 60 s and does not read the environment, and `NodeSDK` reads the variable only for readers it builds itself. In a test of the demo's frontend image, each run against its own collector for 150 s:
+
+| Image | `OTEL_METRIC_EXPORT_INTERVAL` | Exports | Spacing |
+|---|---|---:|---|
+| Demo 3.1.0 frontend | not set | 2 | 60 s |
+| Demo 3.1.0 frontend | `5000` | 2 | 60 s |
+| `NodeSDK` from the same image, reader built from the environment | `5000` | 31 | 5 s |
+
+The demo's other Node service, `payment`, starts with `@opentelemetry/auto-instrumentations-node/register`, so `NodeSDK` builds its reader and the variable works. The services in other languages were not tested.
+
+To change the frontend's interval, rebuild its image with an `Instrumentation.js` that passes the variable on, and run it in every variant: build it in an `image` deployment step and set it with the chart's `imageOverride`, or swap it in with `deployment_image`. Without the variable, such an image exports every 60 s like the demo's, so the baseline does not change. Check the interval of a service in the samples its series get in the SUE's Prometheus, or with `rate(otelcol_exporter_sent_metric_points[30s])`.
 
 ### Carbon-aware scaling
 
@@ -469,6 +487,70 @@ A treatment can change the SUE more than once. `steps()` returns `TreatmentStep`
 
 If the params of a treatment hold times on the timeline of the run, such as the times its steps are planned by, override `sped_up(factor)` in its params model and return a copy with those times divided by `factor`, with `scale_time_string` from `oxn/common/utils.py`. `--time-factor` calls it. By default params stay as they are, which is right for times of the SUE such as a delay.
 
+## SLOs
+
+A spec names its SLOs as [OpenSLO v1](https://openslo.com/schema/v1/) files in `slos`. `oxn` reads them while it parses the spec, so an invalid SLO stops `oxn` before anything is deployed. During every run it records each query of their SLIs as a metric response. It stores the files with the experiment, so `slof evaluate` can evaluate the runs after the SUE is gone. `experiments/recommendation_k8_slos.yml` with `experiments/slos/shop.yaml` is an example.
+
+```yaml
+experiment:
+  slos:
+    files: [slos/shop.yaml]   # relative to the folder of the spec
+    step: 30                  # seconds between samples, default 30
+    left_window: 60s          # default 60s, so counters have a sample before the load
+    right_window: 0s          # default 0s
+```
+
+The files hold `SLO`, `SLI`, `DataSource` and `Service` documents, separated by `---`. An SLO names its SLI with `indicatorRef` or holds it as `indicator`. For every query of an SLI, `oxn` adds a metric response named `sli:<sli>:<role>`, at the step and windows of `slos`:
+
+| SLI | Roles |
+|---|---|
+| `thresholdMetric` | `value` |
+| `ratioMetric` with `good` or `bad` and `total` | `good` or `bad`, and `total` |
+| `ratioMetric` with `raw` | `raw` |
+
+A `metricSource` has the type `Prometheus`, directly or through a `DataSource` named by `metricSourceRef`. Its `spec` holds:
+
+| Key | Meaning |
+|---|---|
+| `query` | The PromQL query `oxn` records |
+| `response` | Instead of `query`: the name of a metric response of the spec that records it already. `oxn` then adds no response. Used to evaluate runs recorded without SLOs, see [Evaluation](#evaluation) |
+| `target` | The Prometheus of `services` to query, `sue` or `oxn`. Without it, a `DataSource` can give it as `connectionDetails.target`, and otherwise the spec's only Prometheus is used |
+
+`query`, `response` and `target` are what SLOF reads from a Prometheus metric source. Other OpenSLO tools ignore `response` and `target` or reject them.
+
+```yaml
+apiVersion: openslo/v1
+kind: SLI
+metadata: { name: users-success }
+spec:
+  ratioMetric:
+    counter: true
+    bad:
+      metricSource:
+        type: Prometheus
+        spec: { query: 'sum(locust_request_failures_total{job="locust-master"})', target: oxn }
+    total:
+      metricSource:
+        type: Prometheus
+        spec: { query: 'sum(locust_requests_total{job="locust-master"})', target: oxn }
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata: { name: shop-availability }
+spec:
+  service: astronomy-shop
+  indicatorRef: users-success
+  budgetingMethod: Occurrences
+  timeWindow:
+    - { duration: 28d, isRolling: true }
+  objectives:
+    - { displayName: requests succeed, target: 0.999 }
+```
+
+`oxn` checks the rules of OpenSLO v1: exactly one of `indicator` and `indicatorRef`, of `thresholdMetric` and `ratioMetric`, and of `target` and `targetPercent`. `op` and `value` go with a `thresholdMetric` only. `Timeslices` needs `timeSliceTarget` and `timeSliceWindow`, and `RatioTimeslices` needs `timeSliceWindow`. Names follow RFC 1123, and references must name a document of the files. Composite SLOs, alert policies, other kinds and other metric sources are rejected. A response of the spec named like a derived one is an error.
+
+With `--time-factor`, the windows of the derived responses are sped up like those of the other responses.
+
 ## Results
 
 `oxn` only measures. It writes what a run measured to a SQLite file, `oxn.sqlite` in the working directory or the file given with `--db`, and leaves the evaluation to other tools. The file is created on the first run and appended to afterwards, so one file can hold many experiments. Files ending in `.sqlite` are ignored by git.
@@ -486,6 +568,7 @@ The tables are SQLAlchemy models in the `slof` package, `slof/models.py`, which 
 | `response` (`Response`) | Captured response of a run | `run_id`, `name`, `type` (`metric` or `trace`), `observed_from` and `observed_to` (the window), `rows` |
 | `metric_sample` (`MetricSample`) | Value of a metric response | `id`, `run_id`, `response_name`, `timestamp`, `value`, `labels` (JSON of the Prometheus labels) |
 | `span` (`Span`) | Span of a trace response | `id`, `run_id`, `response_name`, `trace_id`, `span_id`, `operation`, `service`, `start_us`, `duration_us` |
+| `slo_document` (`SloDocument`) | OpenSLO file of `slos` | `experiment_id`, `path` (as the spec resolved it), `yaml` (the text of the file). Files written before this table existed lack it, `connect` adds it |
 | `loadgen_stat` (`LoadgenStat`) | Endpoint and method of the load | `id`, `run_id`, `method`, `name`, `requests`, `failures`, `avg_response_time`, `min_response_time`, `max_response_time`, `median_response_time` in milliseconds. The in-cluster Locust adds its total as `Aggregated` |
 
 Times are UTC unix timestamps in seconds, except the microseconds of spans. `status` is `running` while a run runs, then `completed`, `failed` or `interrupted` (ctrl-c or an error `oxn` did not expect). A run that `oxn` could not end, for example because the process was killed, stays `running`. A response without data has no row in `response`. The engine writes each table as soon as it has the data, so an interrupted series keeps the runs it finished.
@@ -528,3 +611,85 @@ means = pd.read_sql(query, engine)
 ```
 
 Plain SQL works too, with `json_extract` for the JSON columns. Run code that imports `slof` outside the folder that contains the SLOF repository: there, `slof` names the repository folder, not the package.
+
+## Evaluation
+
+`slof evaluate` evaluates the runs of an experiment against its SLOs and costs, and derives **optimized SLOs**: for every variant, the tightest objectives it met in all its runs. The variants on the Pareto front of these objectives against the costs each get their SLOs as OpenSLO files.
+
+```bash
+slof experiments                                  # list experiments and runs
+slof evaluate                                     # the latest experiment
+slof evaluate --db results.sqlite --experiment 3 --require-met --out reports/sampling
+```
+
+| Option | Meaning |
+|---|---|
+| `--db FILE` | The database, as `--db` of `oxn`. Default `oxn.sqlite` in the working directory, where `oxn` writes it |
+| `--experiment N` | The experiment, default the latest |
+| `--slos FILE...` | OpenSLO files instead of those stored with the experiment. Their SLIs can name stored responses with `response`, so runs recorded without SLOs can be evaluated |
+| `--config FILE` | A YAML file with an `evaluation` section, or a spec with one, instead of the stored spec's |
+| `--window treatment\|load` | Overrides the window of the config |
+| `--margin M` | Attainment an optimized target leaves below the lowest attainment of the runs, default 0.001 |
+| `--require-met` | Only variants that met every objective as written can be on the front, so the SLOs are only tightened |
+| `--out FOLDER` | Default `reports/experiment-<id>` |
+
+It writes `report.md`, `runs.csv` (one row per run and objective, with the costs of the run), `objectives.csv` (one row per variant and objective), `variants.csv` (one row per variant: factors, costs, whether it met every objective, `on_front`) and `optimized/<variant>/slos.yaml` for every variant on the front. The same is available in Python, for notebooks:
+
+```python
+from slof import connect
+from slof.evaluation import evaluate
+
+result = evaluate(connect(read_only=True), experiment_id=3)  # oxn.sqlite in the working directory
+result.objectives, result.variants, result.front, result.optimized
+```
+
+### The evaluation section
+
+```yaml
+experiment:
+  evaluation:
+    window: treatment    # or load
+    step: 30             # for the responses of the costs' queries, default 30
+    left_window: 60s     # default 60s, so counters have a sample before the window
+    right_window: 0s     # default 0s
+    costs:
+      - name: energy
+        query: sum(kepler_pod_cpu_joules_total{zone=~"package|dram", pod_namespace="system-under-evaluation"})
+        target: oxn
+        aggregate: increase
+        unit: J
+      - name: carbon
+        query: sum(kepler_pod_cpu_joules_total{zone=~"package|dram", pod_namespace="system-under-evaluation"})
+        target: oxn
+        aggregate: carbon
+        unit: g
+      - { name: cpu, response: cpu_utilization_sue_ratio, aggregate: mean }
+```
+
+- **`window`**: `treatment` evaluates every run from the start of its first to the end of its last load-stage treatment, so a static variant and a treated one cover the same part of the load. A run without a load treatment uses its load. `load` uses the load of every run.
+- **`costs`**: lower is better for every cost. A cost carries its PromQL `query`, which `oxn` records during every run as the response `cost:<name>`, at the `step` and windows of the section. `target` names the Prometheus of `services`, and can be left out if the spec has only one. Costs with the same query and target share the response of the first of them, so energy and carbon above record Kepler once. Instead of `query`, a cost can name a metric `response` of the spec. `increase` is what a counter grew by in the window, summed over its series. A step in which a series dropped, because the pod that counted went away, gets the rate of the steps around it. `mean` is the mean of a gauge, summed over its series per sample. `carbon` is the increase of a joules counter times the intensity that the run's treatment records carry, such as those of `carbon_autoscale`, in gCO₂eq. A run without such records uses the `intensity` of the cost in gCO₂eq/kWh, or has no carbon.
+
+Without the section, runs are evaluated over the treatment window without costs. A response of the spec named like a derived one, `cost:<name>`, is an error. With `--time-factor`, the windows of the derived responses are sped up like those of the other responses. A spec whose SLIs and costs carry all its queries needs no `responses`.
+
+### Attainment
+
+Each objective is evaluated per run over its window, by the budgeting method of its SLO:
+
+| SLI | `Occurrences` | `Timeslices` | `RatioTimeslices` |
+|---|---|---|---|
+| `ratioMetric` with `good` or `bad` | Good events over all events | Share of slices whose ratio reaches `timeSliceTarget` | Mean of the ratios of the slices |
+| `ratioMetric` with `raw` | Mean of the success ratio | As above, with the mean per slice | As above |
+| `thresholdMetric` | Share of samples that meet `op value` | As above, with the share per slice | As above |
+
+With `counter: true`, the events are what the counters grew by, handled like `increase`. Without it, the queries return rates per second and the events are the rate times the step. Slices of `timeSliceWindow` start at the beginning of the window, and the last one may be shorter. `--time-factor` divides `timeSliceWindow` by the factor. An objective is met if the attainment reaches its `target`. The `timeWindow` of an SLO, such as 28 days, is not used: a run is far shorter.
+
+### Optimized objectives
+
+For every variant, over all its runs:
+
+- **`ratioMetric`**: the `target` becomes the lowest attainment of the runs minus `--margin`, rounded down to steps of 0.0005 and below 1.
+- **`thresholdMetric`**: the `target` stays, and the `value` becomes the tightest threshold at which every run still reaches it. It is rounded to two significant digits away from tight: up for `lt` and `lte`, down for `gt` and `gte`.
+
+The **Pareto front** holds the variants that no other variant beats on every optimized objective and every cost at once: a higher target or tighter value, and lower costs. Variants that tie on all of them are all kept. The optimized SLOs keep everything of the SLOs as written except the objectives, and carry annotations: `slof/experiment`, `slof/variant`, `slof/factor.<axis>`, `slof/runs`, `slof/margin`, `slof/attained.<objective>` (the lowest attainment), `slof/cost.<name>` (the mean over the runs) and `slof/time-factor` for a sped-up experiment.
+
+The report warns about runs that were not evaluated, SLIs without samples, a time factor other than 1, and a single run per variant, whose optimized objectives say nothing about the spread between runs.

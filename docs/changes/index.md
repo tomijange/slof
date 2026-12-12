@@ -40,6 +40,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 33-time-factor
 34-sqlite-results
 35-in-cluster-locust-only
+36-slo-evaluation
 ```
 
 ## In order
@@ -81,6 +82,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 33 | [Time factor](33-time-factor.md) | For development only, `--time-factor N` runs the timeline of every run N times faster: load time, treatment `wait` and `duration`, response windows and the replay of `carbon_autoscale`. Times of the SUE stay. The factor is recorded in the report and the store |
 | 34 | [Results in SQLite](34-sqlite-results.md) | `oxn` only measures. It stores every run in a SQLite file with fixed tables, `oxn.sqlite` or `--db`, and numbers experiments and runs. The tables are SQLAlchemy models in a new `slof` package for evaluation code. No report, no t-test, no label columns, no `store.h5`, no experiment key or hash, no `oxn/reporting/` |
 | 35 | [In-cluster Locust only](35-in-cluster-locust-only.md) | Locust always runs in the cluster and `loadgen.target` is required. `oxn` no longer imports Locust or gevent and does not patch the standard library. `file_load_generator.py` is removed |
+| 36 | [SLOs and evaluation](36-slo-evaluation.md) | A spec names OpenSLO v1 files in `slos`. `oxn` records the queries of their SLIs and stores the files. `slof evaluate` evaluates every run against them and the costs of `evaluation`, and writes optimized SLOs for the variants on the Pareto front of objectives against costs |
 
 ## GOXN and now
 
@@ -104,7 +106,8 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Cluster setup | `setup/*.sh` and README commands | `oxn setup`, no `setup/` folder | [5](05-oxn-setup.md#the-command), [14](14-remove-setup-scripts.md#setup-scripts) | [Getting started](../getting-started.md#prepare-the-cluster) |
 | Treatments | Kubernetes and Docker-only treatments, `is_runtime()` per class, `treatment_keys`, Kubernetes objects in every Kubernetes treatment | No Docker-only treatments, one `Treatment` base class, packages by what a treatment changes, `TreatmentRegistry`. All but two use only the `Orchestrator` interface | [12](12-remove-docker-compose.md#treatments), [16](16-refactorings.md#treatment-modules), [19](19-treatment-params.md#treatment-registry), [20](20-orchestrator-interface.md#treatments), [31](31-treatment-stages.md#packages-by-what-a-treatment-changes) | [Experiments](../experiments.md#treatments) |
 | Cleanup after an error or ctrl-c | Two flags, a failed or interrupted deployment is left behind | `Engine.phase`, every phase from deployment to teardown is cleaned up | [16](16-refactorings.md#engine-phases) | [Architecture](../architecture.md#phases-and-cleanup) |
-| Results | `store.h5` under the spec path and a random run id, a YAML report with a t-test per treatment and response, `e3b0c442` as experiment key for every spec | A SQLite file with fixed tables, integer ids for experiments and runs, the variant, factors and status of every run, treatment times instead of label columns, SQLAlchemy models in the `slof` package. Evaluation is not part of `oxn` | [16](16-refactorings.md#experiment-key), [21](21-experiment-matrix.md#results), [34](34-sqlite-results.md#the-database) | [Experiments](../experiments.md#results) |
+| Results | `store.h5` under the spec path and a random run id, a YAML report with a t-test per treatment and response, `e3b0c442` as experiment key for every spec | A SQLite file with fixed tables, integer ids for experiments and runs, the variant, factors and status of every run, treatment times instead of label columns, the OpenSLO files of the spec, SQLAlchemy models in the `slof` package. Evaluation is not part of `oxn` | [16](16-refactorings.md#experiment-key), [21](21-experiment-matrix.md#results), [34](34-sqlite-results.md#the-database), [36](36-slo-evaluation.md#the-slos-section) | [Experiments](../experiments.md#results) |
+| SLOs and evaluation | No SLOs, a Welch t-test per treatment and response | OpenSLO v1 files in the spec, SLIs recorded as responses, `slof evaluate` with attainment by budgeting method, costs, optimized SLOs and a Pareto front | [36](36-slo-evaluation.md#slof-evaluate) | [Experiments](../experiments.md#evaluation) |
 | Experiment variants | One spec file per combination of values, 23 `recommendation_k8_*` specs | A `matrix` section in one spec, one variant per combination, 5 `recommendation_k8_*` specs with 31 variants | [21](21-experiment-matrix.md#the-matrix-section), [22](22-matrix-specs.md#the-specs) | [Experiments](../experiments.md#matrix), [Experiment design](../experiment-design.md#the-specs-and-what-to-compare) |
 | Repetitions | `--times` repeats one spec in a row, a failed run stops the rest and `oxn` exits with 0 | Rounds that interleave the variants, a failed run is torn down and the next starts, exit status 1 | [21](21-experiment-matrix.md#running-the-variants) | [Experiments](../experiments.md#running-a-matrix) |
 | Length of a run | The times of the spec | The times of the spec, or `--time-factor` times faster to try a spec during development | [33](33-time-factor.md#the-option) | [Experiments](../experiments.md#running-an-experiment) |
@@ -144,7 +147,8 @@ What the changes so far leave open:
 | Timed load treatments cannot overlap, the rollout timeout of `scale_deployment` is fixed, `kubernetes_kill` does not wait for replaced pods, and an old spec without `stage: setup` runs its former compile-time treatments during the load. | [31](31-treatment-stages.md#known-limitations) |
 | `carbon_autoscale` is open loop only, sets absolute values, holds the load stage until its last step, replaces the pods on a resource change, and `oxn plan` does not list its steps. | [32](32-carbon-autoscale.md#known-limitations) |
 | `--time-factor` does not speed up the SUE and keeps the `step` of responses. | [33](33-time-factor.md#known-limitations) |
-| There is no evaluation package for the SQLite results yet, no migrations of the database, a killed run stays `running`, and a failed run has no treatment rows. | [34](34-sqlite-results.md#known-limitations) |
+| There are no migrations of the database, a killed run stays `running`, and a failed run has no treatment rows. | [34](34-sqlite-results.md#known-limitations) |
+| Composite SLOs and other metric sources are rejected, optimized objectives use the lowest attainment instead of a confidence interval, and carbon cannot weigh a static variant with the curve of a treated one. | [36](36-slo-evaluation.md#known-limitations) |
 
 ## Writing a change page
 

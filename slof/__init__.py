@@ -14,6 +14,6 @@ client.
         runs = session.scalars(select(Run).where(Run.experiment_id == 3)).all()
 """
 
-from slof.database import connect
+from slof.database import DEFAULT_DATABASE, connect
 
-__all__ = ["connect"]
+__all__ = ["DEFAULT_DATABASE", "connect"]

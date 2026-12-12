@@ -13,7 +13,7 @@
 | `oxn/loadgen/` | `locust_kubernetes.py`, which runs Locust in the cluster, and `kubernetes/`, the templates and metrics module of its pods |
 | `oxn/observability/` | `prometheus.py`, `jaeger.py`, `observer.py`, `responses.py`, `dashboard.py` for `--dashboard` |
 | `oxn/storage/` | `database.py`, which writes every run to the results database |
-| `slof/` | A second package next to `oxn`: `models.py` (SQLAlchemy models of the results database) and `database.py` (`connect`). It does not import `oxn`, so evaluation code can use it on its own |
+| `slof/` | A second package next to `oxn`: `models.py` (SQLAlchemy models of the results database), `database.py` (`connect`), `openslo.py` (OpenSLO v1 models), `evaluation/` (`slof evaluate`) and `cli.py` (the `slof` command). It does not import `oxn`, so evaluation code can use it on its own. `oxn` imports its OpenSLO and evaluation models to check a spec |
 | `oxn/common/` | `errors.py`, `utils.py`, `settings.py`, `log.py` |
 | `oxn/models/` | `experiment_spec.py` (typed model of an experiment spec), `treatment_params.py` (base classes of treatment params), `orchestrator.py` (the orchestrator interface), `workload.py` (the workloads it acts on) and base classes for load generators, treatments and responses |
 | `oxn/steering/` | Sidecar container and controller that apply network faults inside pods, Kubernetes only |
@@ -23,11 +23,11 @@
 1. `oxn/__main__.py` calls `cli/main.py`.
 2. `main.py` parses the command line with `argparser.py` and sets up logging with `log.py`. `oxn setup`, `oxn plan`, `oxn deploy`, `oxn teardown` and `oxn schema` branch off here.
 3. `main.py` creates an `Engine` from `engine.py`. `context.py` loads any treatments passed with `--extend`, and the engine puts them into a `TreatmentRegistry` from `treatments/registry.py`, next to the built-in ones.
-4. The engine reads the spec with `validation.py`. `matrix.py` expands its `matrix` section into one raw spec per variant, with the placeholders filled in, and applies `--only`. `validation.py` parses every variant into the `ExperimentSpec` model from `models/experiment_spec.py`. The registry checks the action and params of every treatment while the spec is parsed, so a wrong treatment stops `oxn` before anything is deployed. With `--time-factor`, `time_factor.py` then divides the times on the timeline of every variant. The orchestrators, load generator, runner and observer all read from that model.
+4. The engine reads the spec with `validation.py`. `matrix.py` expands its `matrix` section into one raw spec per variant, with the placeholders filled in, and applies `--only`. `validation.py` parses every variant into the `ExperimentSpec` model from `models/experiment_spec.py`. The registry checks the action and params of every treatment while the spec is parsed, so a wrong treatment stops `oxn` before anything is deployed. A spec with `slos` loads its OpenSLO files with `slof/openslo.py` and gets a metric response for every query of their SLIs, so the observer records them like any other response. With `--time-factor`, `time_factor.py` then divides the times on the timeline of every variant. The orchestrators, load generator, runner and observer all read from that model.
 
 ## One experiment run
 
-`Engine.schedule` orders the runs: `--times` rounds, each of which runs every variant once. `Engine.run` opens the `--db` database and records the call as an experiment. It repeats these steps for each run, after recording the run with the status `running`. If a step raises an `OxnException`, the engine logs it, tears the run down and starts the next one, unless `--fail-fast` is set. At the end it raises an `OxnException` that lists the failed runs.
+`Engine.schedule` orders the runs: `--times` rounds, each of which runs every variant once. `Engine.run` opens the `--db` database and records the call as an experiment, with the OpenSLO files of the spec. It repeats these steps for each run, after recording the run with the status `running`. If a step raises an `OxnException`, the engine logs it, tears the run down and starts the next one, unless `--fail-fast` is set. At the end it raises an `OxnException` that lists the failed runs.
 
 1. **Set up.** The engine creates a `KubernetesOrchestrator` from `kubernetes_orchestrator.py` and an `ExperimentRunner` from `runner.py` for the spec of the variant. The runner builds the treatments with the registry and knows the ids of its experiment and run.
 2. **Deploy.** If the spec has a `deployment` section, `deployment.py` installs the stack.
@@ -39,6 +39,16 @@
 8. **Tear down.** `deployment.py` removes the stack, unless `--keep-sue` is set.
 
 After every run, the engine records whether it completed, failed or was interrupted, and in which phase. See [Experiments: results](experiments.md#results) for the tables.
+
+## Evaluation
+
+`slof evaluate` reads a results database without `oxn`. `slof/cli.py` parses the command line and calls `evaluate` in `slof/evaluation/__init__.py`:
+
+1. `data.py` reads the experiment, its completed runs with the window of each, and the stored OpenSLO files. `config.py` reads the `evaluation` section from the stored spec.
+2. `openslo.py` parses and resolves the SLOs, or the files given with `--slos`.
+3. For every run and SLI, `indicators.py` turns the samples of its responses into events, ratios or values. `objectives.py` computes the attainment of every objective by its budgeting method. `costs.py` aggregates the costs.
+4. `optimize.py` derives the tightest objectives every variant met and the Pareto front against the costs.
+5. `report.py` writes the report, the CSV files and the optimized SLOs.
 
 ## Orchestrators
 

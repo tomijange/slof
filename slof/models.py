@@ -62,6 +62,21 @@ class Experiment(Base):
     ended_at: Mapped[Optional[float]]
 
     runs: Mapped[List["Run"]] = relationship(back_populates="experiment", order_by="Run.number")
+    slo_documents: Mapped[List["SloDocument"]] = relationship(back_populates="experiment")
+
+
+class SloDocument(Base):
+    """An OpenSLO file the spec of an experiment referenced, see experiment.slos in the spec"""
+
+    __tablename__ = "slo_document"
+
+    experiment_id: Mapped[int] = mapped_column(ForeignKey("experiment.id"), primary_key=True)
+    path: Mapped[str] = mapped_column(primary_key=True)
+    """Path of the file as the spec resolved it"""
+    yaml: Mapped[str] = mapped_column(Text)
+    """Text of the file"""
+
+    experiment: Mapped[Experiment] = relationship(back_populates="slo_documents")
 
 
 class Run(Base):

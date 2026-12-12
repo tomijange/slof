@@ -14,7 +14,6 @@ from typing import List, Optional, Sequence
 
 from oxn.common.errors import OrchestrationException, OxnException
 from oxn.common.log import log_exception
-from oxn.common.settings import DEFAULT_DATABASE
 from oxn.common.utils import utc_timestamp
 from oxn.core.context import Context
 from oxn.core.runner import ExperimentRunner
@@ -25,6 +24,7 @@ from oxn.observability.dashboard import RunDashboard
 from oxn.orchestration.kubernetes_orchestrator import KubernetesOrchestrator
 from oxn.storage import Database
 from oxn.treatments.registry import TreatmentRegistry
+from slof.database import DEFAULT_DATABASE
 from slof.models import RunStatus
 
 logger = logging.getLogger(__name__)
@@ -186,6 +186,9 @@ class Engine:
             runs_per_variant=runs,
             only=self.only,
             time_factor=self.time_factor,
+            slo_texts={
+                path: text for variant in self.variants for path, text in variant.spec.experiment.slo_texts.items()
+            },
         )
         logger.info(
             f"Experiment {self.experiment_id} in {self.database_path}: {self.config}, "

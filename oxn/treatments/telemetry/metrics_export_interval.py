@@ -28,6 +28,12 @@ class MetricsExportIntervalTreatment(Treatment[MetricsExportIntervalParams]):
 
     check rate(otelcol_exporter_sent_metric_points[30s]) to validate the change
 
+    The variable only takes effect where the service's SDK reads it. A service that builds its metric reader in code
+    without an interval ignores it, and the treatment only restarts its pods. The frontend of the OpenTelemetry Demo
+    (3.1.0 and later) is one: it passes its own PeriodicExportingMetricReader to NodeSDK, which reads the variable only
+    for readers it builds itself, so the frontend exports every 60s whatever the variable says. To change its interval,
+    rebuild its image with an Instrumentation.js that passes the variable on, see docs/experiments.md.
+
     params:
         namespace: system-under-evaluation,
         label_selector: app.kubernetes.io/component,

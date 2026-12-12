@@ -1,0 +1,112 @@
+# yaml-language-server: $schema=../schema.json
+# The telemetry settings of recommendation_k8_minimal.yml, evaluated against OpenSLO SLOs and traded against energy.
+#
+# SUE: OpenTelemetry Demo (chart 0.42.6) in system-under-evaluation.
+# Prometheus and Kepler are not part of the deployment, run `oxn setup` first.
+# Jaeger keeps traces in memory.
+#
+# Matrix: 3 telemetry settings = 3 variants.
+#   - telemetry: head sampling at 10 % or 50 % (hash seed 22), or metric export every 1s for the recommendation
+#     service.
+#
+# Before the load starts:
+#   - The treatment of the telemetry setting.
+# During the load:
+#   - An empty treatment observes the SUE for 60m.
+#
+# Load: Locust inside the cluster, 500 users spawned at 50/s against frontend-proxy, for 70m, in every variant.
+# SLOs: slos/shop.yaml, availability and p95 latency as the users saw them. oxn records the queries of their SLIs.
+# Costs: Kepler energy of the SUE and its CPU share, which the SLOs are traded against. oxn records their queries.
+# Evaluate with: slof evaluate, which reads oxn.sqlite in the working directory like oxn writes it
+matrix:
+  telemetry:
+    sampling_10:
+      treatments:
+        - probabilistic_head_sampling_rate:
+            action: kube_probl
+            stage: setup
+            params:
+              sampling_percentage: 10.0
+              hash_seed: 22
+    sampling_50:
+      treatments:
+        - probabilistic_head_sampling_rate:
+            action: kube_probl
+            stage: setup
+            params:
+              sampling_percentage: 50.0
+              hash_seed: 22
+    export_1s:
+      treatments:
+        - ensure_otel_metric_interval:
+            action: kubernetes_otel_metrics_interval
+            stage: setup
+            params:
+              namespace: system-under-evaluation
+              label_selector: app.kubernetes.io/component
+              label: recommendation
+              interval: 1s
+experiment:
+  version: 0.0.1
+  orchestrator: kubernetes
+  deployment:
+    namespaces:
+      - name: system-under-evaluation
+    steps:
+      - helm:
+          release: astronomy-shop
+          chart: opentelemetry-demo
+          repo: https://open-telemetry.github.io/opentelemetry-helm-charts
+          version: 0.42.6
+          namespace: system-under-evaluation
+          values: [../deployments/values/values_opentelemetry_demo.yaml]
+  services:
+    jaeger:
+      name: jaeger
+      namespace: system-under-evaluation
+    grafana:
+      name: kube-prometheus-grafana
+      namespace: oxn-external-monitoring
+    prometheus:
+      - {name: prometheus, namespace: system-under-evaluation, target: sue}
+      - {name: kube-prometheus-kube-prome-prometheus, namespace: oxn-external-monitoring, target: oxn}
+  slos:
+    files: [slos/shop.yaml]
+    step: 30
+  evaluation:
+    window: treatment
+    left_window: 420s
+    right_window: 120s
+    costs:
+      - name: energy
+        query: sum(kepler_pod_cpu_joules_total{zone=~"package|dram", pod_namespace="system-under-evaluation"})
+        target: oxn
+        aggregate: increase
+        unit: J
+      - name: cpu
+        query: >-
+          sum(rate(container_cpu_usage_seconds_total{service="kube-prometheus-kube-prome-kubelet",
+          namespace="system-under-evaluation", container!=""}[1m])) / sum(kube_node_status_allocatable{resource="cpu"})
+        target: oxn
+        aggregate: mean
+  treatments:
+    - ${{ telemetry.treatments }}
+    - empty_treatment:
+        action: empty
+        duration: 60m
+  sue:
+    exclude: [loadgenerator]
+    required:
+      - {namespace: system-under-evaluation, name: prometheus}
+  loadgen:
+    run_time: 70m
+    max_users: 500
+    spawn_rate: 50
+    locust_files:
+      - {path: ../locust/locust_basic_interaction.py}
+      - {path: ../locust/locust_otel_demo.py}
+    data_files: [../locust/people.json]
+    target:
+      name: frontend-proxy
+      namespace: system-under-evaluation
+      port: 8080

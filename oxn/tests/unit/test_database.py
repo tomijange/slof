@@ -68,6 +68,14 @@ class DatabaseTest(unittest.TestCase):
         self.assertEqual([(r.number, r.variant) for r in experiment.runs], [(1, "a=1"), (2, "a=2")])
         self.assertEqual(experiment.only, ["a=1"])
 
+    def test_an_experiment_stores_its_openslo_files(self):
+        experiment_id = self.database.start_experiment(
+            "/specs/x.yml", "", 1, [], 1.0, slo_texts={"/specs/slos.yaml": "kind: SLO\n"}
+        )
+        experiment = self.session().get(Experiment, experiment_id)
+        assert experiment is not None
+        self.assertEqual([(d.path, d.yaml) for d in experiment.slo_documents], [("/specs/slos.yaml", "kind: SLO\n")])
+
     def test_a_new_run_is_running(self):
         self.assertIs(self.run_row().status, RunStatus.RUNNING)
 

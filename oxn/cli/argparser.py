@@ -7,8 +7,8 @@ Connection: Used by main.py to parse and validate input arguments.
 import argparse
 import os
 
-from oxn.common.settings import DEFAULT_DATABASE
 from oxn.common.utils import time_string_to_seconds
+from slof.database import DEFAULT_DATABASE
 
 DEFAULT_SCHEMA_PATH = "schema.json"
 """Where oxn schema writes the schema, in the root of the repository. Kept here, so --help does not import oxn.core"""

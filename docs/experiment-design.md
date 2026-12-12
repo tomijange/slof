@@ -142,6 +142,8 @@ Every variant deploys the SUE from scratch, runs a 60 minute load treatment unde
 
 `recommendation_k8_metric_export.yml` sets `OTEL_METRIC_EXPORT_INTERVAL` on all 18 instrumented services to the `export_interval`. 60 s is the SDK default and the reference point. Setting it explicitly restarts the same 18 pods in every variant, so the restarts do not differ between levels. More frequent exports mean more requests to the collector, more samples in the SUE's Prometheus, and more data on disk. `storage` is the same axis as in the sampling spec.
 
+The frontend ignores the variable and exports every 60 s at every level, because its `Instrumentation.js` builds its own metric reader, see [Metric export interval](experiments.md#metric-export-interval). So this spec changes the interval of at most 17 services, and its frontend latency response, which comes from the frontend's own metrics, is sampled the same way at every level. To include the frontend, run a rebuilt frontend image in every variant.
+
 ### Scrape interval
 
 `recommendation_k8_scrape_mesh.yml` changes how often the SUE's Prometheus scrapes its targets: 5 s and 60 s with a 3 s timeout, 30 s with a 10 s timeout, and rule evaluation every 30 s. Traces go to Elasticsearch and the recommendation service exports metrics every 60 s. The response `prometheus_scrape_amount` counts the samples Prometheus ingests, so it shows the effect directly.
@@ -226,4 +228,5 @@ In Kepler responses, "joules" without a zone means CPU package plus DRAM. Kepler
 
 - **Cluster.** The specs are sized for the ISE cluster. They request about 35 GiB of memory, and the storage responses read the ISE node's disk. For a smaller cluster, see [Small clusters](deployments.md#small-clusters). Do not report numbers from such a run.
 - **Repetitions.** Each spec describes one run, or one per variant of its [matrix](experiments.md#matrix). `--times N` repeats them in N rounds, each of which runs every variant once, with a fresh deployment and teardown for every run. Interleaving keeps slow changes of the cluster from favouring the variants that run first. `--randomize-variants` shuffles the variants in every round, `--randomize` only the treatments within a run. Separate specs still run one after the other.
+- **Evaluation.** `recommendation_k8_slos.yml` names its SLOs in OpenSLO and the costs to trade them against. `slof evaluate` reports which variants met the SLOs and derives the tightest SLOs each variant meets, see [Evaluation](experiments.md#evaluation). The other specs have no SLOs. Their runs can be evaluated with `slof evaluate --slos` and SLIs that name their responses.
 - **Duration.** One run of a `recommendation_*` spec takes about 70 minutes of load, plus deployment and teardown. All five specs take about 36 hours of load. `oxn plan <spec> --times N` prints the load time of a spec and its variants.

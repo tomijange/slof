@@ -540,6 +540,161 @@
       "title": "CarbonIntensityCurve",
       "type": "object"
     },
+    "Cost": {
+      "additionalProperties": false,
+      "description": "A cost of a run, aggregated over the evaluation window from its query or from a response of the spec",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "description": "Name in the report and in the annotations of the optimized SLOs",
+              "pattern": "^[A-Za-z0-9_.-]+$",
+              "title": "Name",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Name",
+          "description": "Name in the report and in the annotations of the optimized SLOs"
+        },
+        "query": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "PromQL query oxn records during every run as the response cost:<name>",
+              "title": "Query"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Query",
+          "description": "PromQL query oxn records during every run as the response cost:<name>"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "With query: the Prometheus of the spec's services to query, sue or oxn. Without it, the spec's only Prometheus",
+              "title": "Target"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Target",
+          "description": "With query: the Prometheus of the spec's services to query, sue or oxn. Without it, the spec's only Prometheus"
+        },
+        "response": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Instead of query: a metric response of the spec to aggregate",
+              "title": "Response"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Response",
+          "description": "Instead of query: a metric response of the spec to aggregate"
+        },
+        "aggregate": {
+          "anyOf": [
+            {
+              "description": "increase: what a counter grew by, summed over its series. A step where a counter dropped, because a pod went\naway, gets the rate of the steps around it. mean: the mean of a gauge, summed over its series. carbon: increase of\na joules counter in grams CO2eq, with the intensity a treatment recorded, see intensity",
+              "enum": [
+                "increase",
+                "mean",
+                "carbon"
+              ],
+              "title": "Aggregate",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Aggregate",
+          "description": "increase: what a counter grew by, summed over its series. A step where a counter dropped, because a pod went\naway, gets the rate of the steps around it. mean: the mean of a gauge, summed over its series. carbon: increase of\na joules counter in grams CO2eq, with the intensity a treatment recorded, see intensity"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Unit"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Unit"
+        },
+        "intensity": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "carbon only: gCO2eq/kWh for runs whose treatments recorded no intensity. Without it, such runs have no carbon",
+              "title": "Intensity"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Intensity",
+          "description": "carbon only: gCO2eq/kWh for runs whose treatments recorded no intensity. Without it, such runs have no carbon"
+        }
+      },
+      "required": [
+        "name",
+        "aggregate"
+      ],
+      "title": "Cost",
+      "type": "object"
+    },
     "DelayParams": {
       "additionalProperties": false,
       "description": "Params of delay, passed on to tc netem delay",
@@ -1040,6 +1195,105 @@
       "title": "EmptyParams",
       "type": "object"
     },
+    "EvaluationConfig": {
+      "additionalProperties": false,
+      "description": "How slof evaluate weighs the runs of an experiment",
+      "properties": {
+        "window": {
+          "anyOf": [
+            {
+              "default": "treatment",
+              "description": "The part of every run the SLOs and costs are evaluated over",
+              "enum": [
+                "treatment",
+                "load"
+              ],
+              "title": "Window",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Window",
+          "description": "The part of every run the SLOs and costs are evaluated over"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "default": 30,
+              "description": "Seconds between the samples of the responses oxn records for the queries of costs",
+              "exclusiveMinimum": 0,
+              "title": "Step",
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Step",
+          "description": "Seconds between the samples of the responses oxn records for the queries of costs"
+        },
+        "left_window": {
+          "anyOf": [
+            {
+              "default": "60s",
+              "description": "How long before the load the responses of costs start. Counters need a sample before the evaluation window",
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Left Window",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Left Window",
+          "description": "How long before the load the responses of costs start. Counters need a sample before the evaluation window"
+        },
+        "right_window": {
+          "anyOf": [
+            {
+              "default": "0s",
+              "description": "How long after the load the responses of costs end",
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Right Window",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Right Window",
+          "description": "How long after the load the responses of costs end"
+        },
+        "costs": {
+          "anyOf": [
+            {
+              "description": "Lower is better for every cost. The optimized SLOs are traded against them",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Cost"
+                  },
+                  {
+                    "$ref": "#/$defs/Placeholder"
+                  }
+                ]
+              },
+              "title": "Costs",
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Costs",
+          "description": "Lower is better for every cost. The optimized SLOs are traded against them"
+        }
+      },
+      "title": "EvaluationConfig",
+      "type": "object"
+    },
     "Experiment": {
       "additionalProperties": false,
       "description": "The experiment section, which is the only top level key of a spec",
@@ -1205,12 +1459,51 @@
               "$ref": "#/$defs/Placeholder"
             }
           ]
+        },
+        "slos": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Slos"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The SLOs of the experiment, stored with it for slof evaluate"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The SLOs of the experiment, stored with it for slof evaluate"
+        },
+        "evaluation": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EvaluationConfig"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "How slof evaluate weighs the runs: the window and the costs the SLOs are traded against"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "How slof evaluate weighs the runs: the window and the costs the SLOs are traded against"
         }
       },
       "required": [
         "version",
         "orchestrator",
-        "responses",
         "sue",
         "loadgen"
       ],
@@ -2896,6 +3189,98 @@
         "prometheus"
       ],
       "title": "Services",
+      "type": "object"
+    },
+    "Slos": {
+      "additionalProperties": false,
+      "description": "The OpenSLO files of the experiment. oxn records every query of their SLIs as a metric response named\nsli:<sli>:<role>, with role value, good, bad, total or raw, at the step and windows given here",
+      "properties": {
+        "files": {
+          "anyOf": [
+            {
+              "description": "OpenSLO v1 files with SLO, SLI, DataSource and Service documents",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/Placeholder"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "title": "Files",
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Files",
+          "description": "OpenSLO v1 files with SLO, SLI, DataSource and Service documents"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "default": 30,
+              "description": "Seconds between the samples of the SLI responses",
+              "exclusiveMinimum": 0,
+              "title": "Step",
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Step",
+          "description": "Seconds between the samples of the SLI responses"
+        },
+        "left_window": {
+          "anyOf": [
+            {
+              "default": "60s",
+              "description": "How long before the load the SLI responses start. Counters need a sample before the evaluation window",
+              "examples": [
+                "90s",
+                "1m30s"
+              ],
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Left Window",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Left Window",
+          "description": "How long before the load the SLI responses start. Counters need a sample before the evaluation window"
+        },
+        "right_window": {
+          "anyOf": [
+            {
+              "default": "0s",
+              "description": "How long after the load the SLI responses end",
+              "examples": [
+                "90s",
+                "1m30s"
+              ],
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Right Window",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Right Window",
+          "description": "How long after the load the SLI responses end"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "title": "Slos",
       "type": "object"
     },
     "Sue": {

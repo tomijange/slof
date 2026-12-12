@@ -1,12 +1,11 @@
 """
 Purpose: Defines configuration constants.
-Functionality: Contains static settings like the default database file.
+Functionality: Contains static settings like the ports of Prometheus, Jaeger and Grafana. The default database file is
+    slof.database.DEFAULT_DATABASE, shared with the slof command.
 Connection: Referenced throughout the application for consistent configuration values.
 
 """
 
-DEFAULT_DATABASE = "oxn.sqlite"
-"""The SQLite file runs are stored in without --db, in the working directory"""
 PROMETHEUS_PORT = 9090
 """The port of the HTTP API of every Prometheus oxn reads from"""
 JAEGER_PORT = 16686

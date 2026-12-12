@@ -11,6 +11,9 @@ from sqlalchemy.engine import Engine
 
 from slof.models import Base
 
+DEFAULT_DATABASE = "oxn.sqlite"
+"""The SQLite file in the working directory that oxn stores runs in and slof reads, without --db"""
+
 
 def _plain(value: Any) -> Any:
     """A value JSON can hold: numpy scalars become Python ones, NaN becomes None, unknown objects text"""
@@ -37,9 +40,9 @@ def _enable_foreign_keys(connection, _record) -> None:
     connection.execute("PRAGMA foreign_keys = ON")
 
 
-def connect(path: str, read_only: bool = False) -> Engine:
+def connect(path: str = DEFAULT_DATABASE, read_only: bool = False) -> Engine:
     """
-    An engine for the SQLite file at path
+    An engine for the SQLite file at path, oxn.sqlite in the working directory by default
 
     Without read_only, creates the file and the tables that are missing. With read_only, the file has to exist and
     nothing can be written, which suits evaluation.

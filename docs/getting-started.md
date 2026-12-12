@@ -62,6 +62,17 @@ oxn experiments/test.yml
 
 `oxn` reaches the cluster through the Kubernetes API server, so it runs anywhere `kubectl` works. See [Reaching the cluster network](deployments.md#reaching-the-cluster-network).
 
+## Evaluate an experiment
+
+`slof`, installed with `oxn`, evaluates what `oxn` stored. Like `oxn`, it uses `oxn.sqlite` in the working directory, or the file given with `--db`. For a spec with [SLOs](experiments.md#slos), such as `experiments/recommendation_k8_slos.yml`, it reports which variants met them, and writes the tightest SLOs each variant met as OpenSLO files:
+
+```bash
+slof experiments
+slof evaluate
+```
+
+See [Evaluation](experiments.md#evaluation).
+
 ## Run the tests
 
 ```bash

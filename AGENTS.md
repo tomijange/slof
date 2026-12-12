@@ -4,7 +4,7 @@ Instructions for coding agents working in this repository. Humans should start w
 
 ## Project
 
-SLOF is a framework for experiment-driven evaluation of trade-offs between SLOs and sustainability. It is a fork of [GOXN](https://github.com/JulianLegler/goxn), which builds on OXN. The engine package and CLI are still called `oxn`. The `slof` package holds the models of the results database.
+SLOF is a framework for experiment-driven evaluation of trade-offs between SLOs and sustainability. It is a fork of [GOXN](https://github.com/JulianLegler/goxn), which builds on OXN. The engine package and CLI are still called `oxn`. The `slof` package holds the models of the results database and the evaluation, with the `slof` CLI.
 
 - Text that describes the project says **SLOF**. Text that compares to the baseline says **GOXN**.
 - New features belong in the Python engine and the experiment spec (YAML), not in standalone shell scripts.
@@ -15,7 +15,7 @@ SLOF is a framework for experiment-driven evaluation of trade-offs between SLOs 
 | Path | Contents |
 |---|---|
 | `oxn/` | The engine: `cli/`, `core/`, `models/`, `treatments/`, `orchestration/`, `loadgen/`, `observability/`, `storage/`, `common/`, `steering/` |
-| `slof/` | Models of the results database (SQLAlchemy) and `connect`. Must not import `oxn`, evaluation code imports it alone |
+| `slof/` | Models of the results database (SQLAlchemy) and `connect`, OpenSLO models, the evaluation and the `slof` CLI. Must not import `oxn`, evaluation code imports it alone |
 | `oxn/tests/unit/` | Unit tests, no cluster needed |
 | `oxn/tests/integration/` | Need a running cluster with Prometheus and Jaeger, fail without one |
 | `experiments/` | Experiment specs |

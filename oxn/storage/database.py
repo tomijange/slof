@@ -1,6 +1,6 @@
 """
 Purpose: Stores what experiments measure in the SQLite database of SLOF results.
-Functionality: Records experiments and runs, and writes responses, treatments, the records of treatments and the
+Functionality: Records experiments with their OpenSLO files and runs, and writes responses, treatments, the records of treatments and the
     request statistics of the load generator as rows of the models in slof.models.
 Connection: The Engine writes every run through it. Evaluation reads the database with the slof package, not oxn.
 """
@@ -23,6 +23,7 @@ from slof.models import (
     ResponseType,
     Run,
     RunStatus,
+    SloDocument,
     Span,
     Treatment,
     TreatmentRecord,
@@ -56,9 +57,15 @@ class Database:
         self.engine.dispose()
 
     def start_experiment(
-        self, spec_path: str, spec_yaml: str, runs_per_variant: int, only: Sequence[str], time_factor: float
+        self,
+        spec_path: str,
+        spec_yaml: str,
+        runs_per_variant: int,
+        only: Sequence[str],
+        time_factor: float,
+        slo_texts: Optional[Dict[str, str]] = None,
     ) -> int:
-        """Record a new experiment and return its id"""
+        """Record a new experiment with the text of its OpenSLO files by path, and return its id"""
         experiment = Experiment(
             spec_path=spec_path,
             spec_yaml=spec_yaml,
@@ -70,6 +77,10 @@ class Database:
         with Session(self.engine) as session, session.begin():
             session.add(experiment)
             session.flush()
+            session.add_all(
+                SloDocument(experiment_id=experiment.id, path=path, yaml=text)
+                for path, text in (slo_texts or {}).items()
+            )
             return experiment.id
 
     def end_experiment(self, experiment_id: int) -> None:

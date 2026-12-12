@@ -338,6 +338,7 @@ class ShippedExperimentsTest(unittest.TestCase):
                 "recommendation_k8_minimal.yml": 3,
                 "recommendation_k8_sampling.yml": 8,
                 "recommendation_k8_scrape_mesh.yml": 6,
+                "recommendation_k8_slos.yml": 3,
             },
         )
 

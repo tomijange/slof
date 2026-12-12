@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=none
+# OpenSLO v1 SLOs of the shop as its users see it, from the metrics of the in-cluster Locust master.
+# recommendation_k8_slos.yml references this file. oxn records the queries of the SLIs as responses named
+# sli:<sli>:<role> and stores this file with the experiment, slof evaluate reads both.
+apiVersion: openslo/v1
+kind: Service
+metadata: { name: astronomy-shop, displayName: Astronomy shop }
+spec: { description: The OpenTelemetry Demo as its users see it }
+---
+apiVersion: openslo/v1
+kind: DataSource
+metadata: { name: oxn-prometheus }
+spec:
+  description: The Prometheus of oxn setup, target oxn in the spec
+  type: Prometheus
+  connectionDetails: { target: oxn }
+---
+apiVersion: openslo/v1
+kind: SLI
+metadata: { name: users-success }
+spec:
+  description: Requests of the HTTP users that did not fail. The browser tasks are left out
+  ratioMetric:
+    counter: true
+    bad:
+      metricSource:
+        metricSourceRef: oxn-prometheus
+        spec: { query: 'sum(locust_request_failures_total{job="locust-master", method!="BROWSER"})' }
+    total:
+      metricSource:
+        metricSourceRef: oxn-prometheus
+        spec: { query: 'sum(locust_requests_total{job="locust-master", method!="BROWSER"})' }
+---
+apiVersion: openslo/v1
+kind: SLI
+metadata: { name: users-latency-p95 }
+spec:
+  description: p95 latency of the requests of the HTTP users over 2m, in seconds
+  thresholdMetric:
+    metricSource:
+      metricSourceRef: oxn-prometheus
+      spec:
+        query: >-
+          histogram_quantile(0.95, sum by (le)
+          (rate(locust_request_duration_seconds_bucket{job="locust-master", method!="BROWSER"}[2m])))
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata: { name: shop-availability, displayName: Shop availability }
+spec:
+  service: astronomy-shop
+  indicatorRef: users-success
+  budgetingMethod: Occurrences
+  timeWindow:
+    - { duration: 28d, isRolling: true }
+  objectives:
+    - { displayName: requests succeed, target: 0.999 }
+---
+apiVersion: openslo/v1
+kind: SLO
+metadata: { name: shop-latency, displayName: Shop latency }
+spec:
+  service: astronomy-shop
+  indicatorRef: users-latency-p95
+  budgetingMethod: Timeslices
+  timeWindow:
+    - { duration: 28d, isRolling: true }
+  objectives:
+    - displayName: p95 below 200 ms
+      op: lt
+      value: 0.2
+      target: 0.95
+      timeSliceTarget: 0.9
+      timeSliceWindow: 5m

@@ -15,6 +15,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializeAsAny,
     ValidationInfo,
     field_validator,
@@ -23,6 +24,8 @@ from pydantic import (
 
 from oxn.common.utils import time_string_to_seconds
 from oxn.models.treatment_params import TimeString, TreatmentParams, UncheckedParams
+from slof.evaluation.config import EvaluationConfig, cost_response_name
+from slof.openslo import OpenSloError, SloSet, load_documents, sli_response_name
 
 DEFAULT_TIMEOUT = "15m"
 """Default time to wait for a single deployment step"""
@@ -480,13 +483,84 @@ class Loadgen(SpecModel):
         return image
 
 
+class Slos(SpecModel):
+    """
+    The OpenSLO files of the experiment. oxn records every query of their SLIs as a metric response named
+    sli:<sli>:<role>, with role value, good, bad, total or raw, at the step and windows given here
+    """
+
+    files: List[str] = Field(min_length=1)
+    """OpenSLO v1 files with SLO, SLI, DataSource and Service documents"""
+    step: int = Field(default=30, gt=0)
+    """Seconds between the samples of the SLI responses"""
+    left_window: TimeString = "60s"
+    """How long before the load the SLI responses start. Counters need a sample before the evaluation window"""
+    right_window: TimeString = "0s"
+    """How long after the load the SLI responses end"""
+
+    @field_validator("files")
+    @classmethod
+    def _files_next_to_the_spec(cls, paths: List[str], info: ValidationInfo) -> List[str]:
+        return [resolve_spec_path(path, info) for path in paths]
+
+
+def _resolve_target(target: Optional[str], services: Optional[Services], where: str) -> str:
+    """The Prometheus target a derived response reads from: the one given, or the spec's only Prometheus"""
+    targets = [prometheus.target for prometheus in services.prometheus] if services is not None else []
+    if target is None:
+        if len(targets) != 1:
+            raise ValueError(f"{where}: name the Prometheus with target")
+        return targets[0]
+    if targets and target not in targets:
+        raise ValueError(f"{where}: target {target} is none of the Prometheus targets {', '.join(targets)}")
+    return target
+
+
+def _add_derived(responses: List[Any], derived: List[MetricResponseDescription], section: str) -> List[Any]:
+    """responses with the derived ones appended. A response of the spec with a derived name is an error"""
+    existing = {response.name: response for response in responses}
+    for response in derived:
+        if response.name in existing and existing[response.name] != response:
+            raise ValueError(f"{section}: the response {response.name} is reserved for the query of that name")
+    return list(responses) + [response for response in derived if response.name not in existing]
+
+
+def _sli_responses(
+    slos: SloSet, section: Slos, services: Optional[Services], responses: List[Any]
+) -> List[MetricResponseDescription]:
+    """The metric responses oxn records for the SLIs, and a check of the responses that SLIs name instead"""
+    metrics = {response.name for response in responses if response.type == "metric"}
+    derived = []
+    for name, indicator in slos.indicators().items():
+        for role, source in indicator.spec.sources():
+            where = f"slos: SLI {name}, {role}"
+            if source.response is not None:
+                if source.response not in metrics:
+                    raise ValueError(f"{where}: response {source.response} is no metric response of the spec")
+                continue
+            target = _resolve_target(slos.target_of(source), services, where)
+            derived.append(
+                MetricResponseDescription(
+                    name=sli_response_name(name, role),
+                    type="metric",
+                    target=target,
+                    metric_name=str(source.query),
+                    step=section.step,
+                    left_window=section.left_window,
+                    right_window=section.right_window,
+                )
+            )
+    return derived
+
+
 class Experiment(SpecModel):
     """The experiment section, which is the only top level key of a spec"""
 
     version: str
     orchestrator: Literal["kubernetes"]
     services: Optional[Services] = None
-    responses: List[ResponseDescription]
+    responses: List[ResponseDescription] = Field(default_factory=list)
+    """What to record. oxn adds a response for every query of an SLI in slos and of a cost in evaluation"""
     treatments: List[Annotated[TreatmentDescription, BeforeValidator(_flatten_entry("name"))]] = Field(
         default_factory=list
     )
@@ -494,6 +568,63 @@ class Experiment(SpecModel):
     """Deployment of the SUE, None if the spec expects an already running SUE"""
     sue: Sue
     loadgen: Loadgen
+    slos: Optional[Slos] = None
+    """The SLOs of the experiment, stored with it for slof evaluate"""
+    evaluation: Optional[EvaluationConfig] = None
+    """How slof evaluate weighs the runs: the window and the costs the SLOs are traded against"""
+
+    _slo_texts: Dict[str, str] = PrivateAttr(default_factory=dict)
+
+    @property
+    def slo_texts(self) -> Dict[str, str]:
+        """The text of every OpenSLO file of slos, by path, as stored with the experiment"""
+        return self._slo_texts
+
+    @model_validator(mode="after")
+    def _derive_sli_responses(self) -> "Experiment":
+        """Load the OpenSLO files and add a metric response for every query of their SLIs"""
+        if self.slos is None:
+            return self
+        try:
+            slos = load_documents(self.slos.files)
+        except OpenSloError as error:
+            raise ValueError(f"slos: {error}")
+        self._slo_texts = dict(slos.texts)
+        self.responses = _add_derived(
+            self.responses, _sli_responses(slos, self.slos, self.services, self.responses), "slos"
+        )
+        return self
+
+    @model_validator(mode="after")
+    def _derive_cost_responses(self) -> "Experiment":
+        """Add a metric response for every query of a cost, and check the responses that costs name"""
+        evaluation = self.evaluation
+        if evaluation is None:
+            return self
+        derived = [
+            MetricResponseDescription(
+                name=cost_response_name(cost.name),
+                type="metric",
+                target=_resolve_target(cost.target, self.services, f"evaluation: cost {cost.name}"),
+                metric_name=str(cost.query),
+                step=evaluation.step,
+                left_window=evaluation.left_window,
+                right_window=evaluation.right_window,
+            )
+            for cost in evaluation.recorded_costs()
+        ]
+        self.responses = _add_derived(self.responses, derived, "evaluation")
+        metrics = {response.name for response in self.responses if response.type == "metric"}
+        for cost in evaluation.costs:
+            if cost.response is not None and cost.response not in metrics:
+                raise ValueError(f"evaluation: cost {cost.name} names {cost.response}, which is no metric response")
+        return self
+
+    @model_validator(mode="after")
+    def _something_to_record(self) -> "Experiment":
+        if not self.responses:
+            raise ValueError("a spec needs responses, slos or costs with a query, or it records nothing")
+        return self
 
 
 class ExperimentSpec(SpecModel):
