@@ -19,7 +19,7 @@ import dataclasses
 import datetime
 import logging
 import math
-from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Tuple
 
 import pandas as pd
 from pydantic import BeforeValidator, Field, PrivateAttr, ValidationInfo, field_validator, model_validator
@@ -496,12 +496,11 @@ def _clock(seconds: float) -> str:
 
 @dataclasses.dataclass
 class TargetState:
-    """What a target ran with before the treatment, and the resources it was last set to"""
+    """What a target ran with before the treatment"""
 
     replicas_before: int
     resources_before: Optional[ContainerResources]
     """None if no band sets resources for the target"""
-    resources_now: Optional[ContainerResources]
 
 
 class CarbonAutoscaleTreatment(Treatment[CarbonAutoscaleParams]):
@@ -510,7 +509,8 @@ class CarbonAutoscaleTreatment(Treatment[CarbonAutoscaleParams]):
 
     The steps come from the params alone: the curve is replayed over replay_over, the policy is evaluated every
     evaluate_every, and a band change is applied to every target as a step. A step changes all targets first and then
-    waits for their rollouts, so it takes as long as the slowest one. In mode hpa, a step sets the bounds of the
+    waits for them, so it takes as long as the slowest one. Resources change in place, in the running pods, which are
+    not replaced. In mode hpa, a step sets the bounds of the
     autoscaler of every target and does not wait. On clean, the targets get the replicas and resources from before the
     injection back, and lose their autoscalers.
     """
@@ -597,7 +597,7 @@ class CarbonAutoscaleTreatment(Treatment[CarbonAutoscaleParams]):
             except OxnException as e:
                 self.messages.append(str(e.message))
                 continue
-            states.append(TargetState(replicas, resources, resources))
+            states.append(TargetState(replicas, resources))
         if len(states) < len(self.params.targets):
             # without the state to come back to for every target, the treatment changes nothing
             self.messages.append(f"{self.name} changes nothing, it could not read every target")
@@ -661,10 +661,12 @@ class CarbonAutoscaleTreatment(Treatment[CarbonAutoscaleParams]):
         """
         Give every target its replicas and resources, in three waves that each change all targets and then wait
 
-        Targets that scale down do so first and ones that scale up last, so fewer pods roll out with new resources.
-        Returns when each target that changed was in place.
+        Targets that scale down do so first, then the ones that scale up. Last, the running pods of every target that
+        gets resources are resized in place, which also covers the pods the scaling up started with the resources of
+        the template. The template keeps its resources, so no pod is replaced. Returns when each target that changed
+        was in place.
         """
-        down, resize, up = [], [], []
+        down, up, resize = [], [], []
         for t, (replicas, resources) in enumerate(wanted):
             workload = self.params.workload(self.params.targets[t])
             try:
@@ -680,36 +682,46 @@ class CarbonAutoscaleTreatment(Treatment[CarbonAutoscaleParams]):
                         f"Resources of workload with {workload} not changed, a request must not be higher than its "
                         f"limit: {', '.join(problems)}"
                     )
-                elif resources != states[t].resources_now:
+                else:
                     resize.append((t, resources))
             if replicas < current:
                 down.append((t, replicas))
             elif replicas > current:
                 up.append((t, replicas))
         ready: Dict[int, float] = {}
-        self._wave(down, lambda workload, t, replicas: self.orchestrator.scale(workload, replicas), ready)
 
-        def set_resources(workload: WorkloadSelector, t: int, resources: ContainerResources) -> None:
-            self.orchestrator.set_resources(workload, resources, self.params.targets[t].container)
-            states[t].resources_now = resources
+        def scale(workload: WorkloadSelector, t: int, replicas: int) -> bool:
+            self.orchestrator.scale(workload, replicas)
+            return True
 
-        self._wave(resize, set_resources, ready)
-        self._wave(up, lambda workload, t, replicas: self.orchestrator.scale(workload, replicas), ready)
+        def resize_pods(workload: WorkloadSelector, t: int, resources: ContainerResources) -> bool:
+            # pods that already run with the resources are left alone, so a band that keeps them waits for nothing
+            return self.orchestrator.resize_instances(workload, resources, self.params.targets[t].container) > 0
+
+        self._wave(down, scale, self.orchestrator.wait_for_rollout, ready)
+        self._wave(up, scale, self.orchestrator.wait_for_rollout, ready)
+        self._wave(resize, resize_pods, self.orchestrator.wait_for_resize, ready)
         return ready
 
-    def _wave(self, changes: List[Tuple[int, Any]], change, ready: Dict[int, float]) -> None:
-        """Apply a change to every target of a wave, then wait for each of their rollouts"""
+    def _wave(
+        self,
+        changes: List[Tuple[int, Any]],
+        change: Callable[[WorkloadSelector, int, Any], bool],
+        wait: Callable[[WorkloadSelector, str], None],
+        ready: Dict[int, float],
+    ) -> None:
+        """Apply a change to every target of a wave, then wait for each target the change did something to"""
         changed = []
         for t, value in changes:
             workload = self.params.workload(self.params.targets[t])
             try:
-                change(workload, t, value)
-                changed.append((t, workload))
+                if change(workload, t, value):
+                    changed.append((t, workload))
             except OxnException as e:
                 self.messages.append(str(e.message))
         for t, workload in changed:
             try:
-                self.orchestrator.wait_for_rollout(workload, f"the carbon-aware change of {self.name}")
+                wait(workload, f"the carbon-aware change of {self.name}")
                 ready[t] = utc_timestamp()
             except OxnException as e:
                 self.messages.append(str(e.message))

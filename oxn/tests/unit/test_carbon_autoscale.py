@@ -221,22 +221,40 @@ class EvaluationTest(unittest.TestCase):
 
 
 def orchestrator(replicas: int = 1) -> mock.Mock:
-    """An orchestrator of the interface that remembers the replicas each workload was scaled to"""
+    """
+    An orchestrator of the interface that remembers the replicas each workload was scaled to, and the resources its
+    pods were resized to. A resize changes the pods unless they run with the resources already
+    """
     result = mock.Mock(spec=Orchestrator)
     state: Dict[WorkloadSelector, int] = {}
     result.get_replicas.side_effect = lambda workload: state.get(workload, replicas)
     result.scale.side_effect = lambda workload, n: state.update({workload: n})
-    result.get_resources.return_value = ContainerResources(requests={"cpu": "100m"}, limits={"memory": "256Mi"})
+    template = ContainerResources(requests={"cpu": "100m"}, limits={"memory": "256Mi"})
+    result.get_resources.return_value = template
+    pods: Dict[WorkloadSelector, ContainerResources] = {}
+
+    def resize(workload: WorkloadSelector, resources: ContainerResources, container=None) -> int:
+        if pods.get(workload, template) == resources:
+            return 0
+        pods[workload] = resources
+        return state.get(workload, replicas)
+
+    result.resize_instances.side_effect = resize
     return result
 
 
 def changes(sue: mock.Mock) -> list:
     """The calls that change the SUE or wait for it, in order"""
-    return [call for call in sue.mock_calls if call[0] in ("scale", "set_resources", "wait_for_rollout")]
+    names = ("scale", "set_resources", "resize_instances", "wait_for_rollout", "wait_for_resize")
+    return [call for call in sue.mock_calls if call[0] in names]
 
 
 def wait(workload: WorkloadSelector):
     return mock.call.wait_for_rollout(workload, "the carbon-aware change of carbon")
+
+
+def wait_resized(workload: WorkloadSelector):
+    return mock.call.wait_for_resize(workload, "the carbon-aware change of carbon")
 
 
 BEFORE = {"memory": "256Mi"}
@@ -274,26 +292,28 @@ class TreatmentTest(unittest.TestCase):
                 mock.call.scale(FRONTEND, 1),
                 wait(WORKLOAD),
                 wait(FRONTEND),
-                mock.call.set_resources(WORKLOAD, quarter, None),
-                mock.call.set_resources(FRONTEND, quarter, "frontend"),
-                wait(WORKLOAD),
-                wait(FRONTEND),
+                mock.call.resize_instances(WORKLOAD, quarter, None),
+                mock.call.resize_instances(FRONTEND, quarter, "frontend"),
+                wait_resized(WORKLOAD),
+                wait_resized(FRONTEND),
             ],
         )
+        sue.set_resources.assert_not_called()
         sue.reset_mock()
         treatment.apply_step(steps[2])
         whole = ContainerResources({"cpu": "100m"}, {**BEFORE, "cpu": "1"})
+        # scaling up first, so the resize also covers the new pods
         self.assertEqual(
             changes(sue),
             [
-                mock.call.set_resources(WORKLOAD, whole, None),
-                mock.call.set_resources(FRONTEND, whole, "frontend"),
-                wait(WORKLOAD),
-                wait(FRONTEND),
                 mock.call.scale(WORKLOAD, 3),
                 mock.call.scale(FRONTEND, 3),
                 wait(WORKLOAD),
                 wait(FRONTEND),
+                mock.call.resize_instances(WORKLOAD, whole, None),
+                mock.call.resize_instances(FRONTEND, whole, "frontend"),
+                wait_resized(WORKLOAD),
+                wait_resized(FRONTEND),
             ],
         )
         self.assertEqual(set(treatment.applied), {0, 720})
@@ -332,10 +352,10 @@ class TreatmentTest(unittest.TestCase):
                 mock.call.scale(FRONTEND, 2),
                 wait(WORKLOAD),
                 wait(FRONTEND),
-                mock.call.set_resources(WORKLOAD, before, None),
-                mock.call.set_resources(FRONTEND, before, "frontend"),
-                wait(WORKLOAD),
-                wait(FRONTEND),
+                mock.call.resize_instances(WORKLOAD, before, None),
+                mock.call.resize_instances(FRONTEND, before, "frontend"),
+                wait_resized(WORKLOAD),
+                wait_resized(FRONTEND),
             ],
         )
 
@@ -363,14 +383,15 @@ class TreatmentTest(unittest.TestCase):
         sue.set_resources.assert_not_called()
         self.assertEqual(sue.scale.call_args_list, [mock.call(WORKLOAD, 3), mock.call(WORKLOAD, 1)])
 
-    def test_unchanged_resources_are_not_set_again(self):
+    def test_pods_that_run_with_the_resources_are_not_waited_for(self):
         sue = orchestrator()
         policy = [{"below": 200, "replicas": 3, "limits": {"cpu": "1"}}, {"limits": {"cpu": "1"}}]
         treatment = self._treatment(sue, policy=policy)
         treatment.inject()
         for step in treatment.steps():
             treatment.apply_step(step)
-        self.assertEqual(sue.set_resources.call_count, 1)
+        self.assertEqual(sue.resize_instances.call_count, 3)
+        self.assertEqual(sue.wait_for_resize.call_count, 1)
 
     def test_nothing_changes_if_inject_cannot_read_every_target(self):
         sue = orchestrator()

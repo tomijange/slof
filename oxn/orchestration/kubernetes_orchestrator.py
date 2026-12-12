@@ -18,6 +18,7 @@ from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from kubernetes.client.models.v1_deployment import V1Deployment
 from kubernetes.client.models.v1_pod import V1Pod
+from kubernetes.utils import parse_quantity
 from urllib3.util import Retry
 
 from oxn.common.errors import OrchestratorException, OrchestratorResourceNotFoundException, OxnException
@@ -51,6 +52,44 @@ MANAGED_BY = {"app.kubernetes.io/managed-by": "oxn"}
 
 SERVICE_MONITOR = {"group": "monitoring.coreos.com", "version": "v1", "plural": "servicemonitors"}
 """The API of the ServiceMonitors of the Prometheus operator"""
+
+
+def _resources_patch(
+    current: Optional[client.V1ResourceRequirements], resources: ContainerResources
+) -> Dict[str, Dict[str, Optional[str]]]:
+    """
+    The resources of a strategic merge patch that gives a container exactly these requests and limits, empty if it
+    has them already
+
+    A strategic merge patch merges the requests and limits maps, so null removes what the new ones leave out. Values
+    that are the same quantity, such as 1 and 1000m CPU, count as unchanged.
+    """
+    current = current or client.V1ResourceRequirements()
+    patch: Dict[str, Dict[str, Optional[str]]] = {}
+    for kind, before, after in (
+        ("requests", current.requests or {}, resources.requests),
+        ("limits", current.limits or {}, resources.limits),
+    ):
+        if _same_quantities(before, after):
+            continue
+        values: Dict[str, Optional[str]] = {name: None for name in before if name not in after}
+        values.update(after)
+        patch[kind] = values
+    return patch
+
+
+def _same_quantities(first: Dict[str, str], second: Dict[str, str]) -> bool:
+    """True if two maps of resources hold the same quantities, such as 1 and 1000m CPU"""
+    if set(first) != set(second):
+        return False
+    try:
+        return all(parse_quantity(first[name]) == parse_quantity(second[name]) for name in first)
+    except ValueError:
+        return first == second
+
+
+RESIZE_CONDITIONS = ("PodResizePending", "PodResizeInProgress")
+"""Conditions a pod has while the kubelet has not applied its new resources yet"""
 
 
 class KubernetesOrchestrator(Orchestrator):
@@ -396,17 +435,7 @@ class KubernetesOrchestrator(Orchestrator):
         deployment = self.get_workload_deployment(workload)
         deployment_name, namespace = name_and_namespace(deployment)
         found = self._container(deployment, container)
-        current = found.resources or client.V1ResourceRequirements()
-        # a strategic merge patch merges the requests and limits maps, so null removes what the new ones leave out
-        patch: Dict[str, Dict[str, Optional[str]]] = {}
-        for kind, before, after in (
-            ("requests", current.requests or {}, resources.requests),
-            ("limits", current.limits or {}, resources.limits),
-        ):
-            values: Dict[str, Optional[str]] = {name: None for name in before if name not in after}
-            values.update(after)
-            if values:
-                patch[kind] = values
+        patch = _resources_patch(found.resources, resources)
         if not patch:
             logger.info(f"Resources of container {found.name} of deployment {deployment_name} are already set")
             return
@@ -422,6 +451,103 @@ class KubernetesOrchestrator(Orchestrator):
             f"Resources of container {found.name} of deployment {deployment_name} set to "
             f"requests {resources.requests or 'none'} and limits {resources.limits or 'none'}"
         )
+
+    def resize_instances(
+        self, workload: WorkloadSelector, resources: ContainerResources, container: Optional[str] = None
+    ) -> int:
+        """Patch the resize subresource of every running pod of the deployment, which changes no pod template"""
+        deployment = self.get_workload_deployment(workload)
+        container_name = self._container(deployment, container).name
+        resized = 0
+        for pod in self._running_pods(deployment):
+            name, namespace = name_and_namespace(pod)
+            found = next((c for c in pod.spec.containers if c.name == container_name), None) if pod.spec else None
+            if found is None:
+                continue
+            patch = _resources_patch(found.resources, resources)
+            if not patch:
+                continue
+            body = {"spec": {"containers": [{"name": container_name, "resources": patch}]}}
+            try:
+                self.kube_client.patch_namespaced_pod_resize(name=name, namespace=namespace, body=body)
+            except ApiException as e:
+                raise OrchestratorException(
+                    message=f"Error while resizing pod {name} of the deployment with {workload}: {e.body}",
+                    explanation="A resize must not change the QoS class of the pod, and must fit on its node",
+                )
+            resized += 1
+        logger.info(
+            f"Resized container {container_name} of {resized} pods of the deployment with {workload} to requests "
+            f"{resources.requests or 'none'} and limits {resources.limits or 'none'}"
+        )
+        return resized
+
+    def _running_pods(self, deployment: V1Deployment) -> List[V1Pod]:
+        """The pods of a deployment that run and are not being deleted"""
+        return [
+            pod
+            for pod in self.pods_of_deployment(deployment)
+            if pod.status is not None
+            and pod.status.phase == "Running"
+            and (pod.metadata is None or pod.metadata.deletion_timestamp is None)
+        ]
+
+    def wait_for_resize(self, workload: WorkloadSelector, reason: str, timeout: float = 300) -> None:
+        deployment = self.get_workload_deployment(workload)
+        name, _ = name_and_namespace(deployment)
+        deadline = time.monotonic() + timeout
+        while True:
+            pending = [self._resize_state(pod) for pod in self._running_pods(deployment)]
+            pending = [state for state in pending if state is not None]
+            if not pending:
+                break
+            infeasible = [message for done, message in pending if done]
+            if infeasible:
+                raise OrchestratorException(
+                    message=f"Deployment {name} cannot be resized after {reason}: {'; '.join(infeasible)}",
+                    explanation="The node of a pod does not have the resources the resize asks for",
+                )
+            if time.monotonic() > deadline:
+                raise OrchestratorException(
+                    message=f"The pods of deployment {name} were not resized within {timeout:.0f} seconds after "
+                    f"{reason}: {'; '.join(message for _, message in pending)}",
+                    explanation="Check the PodResizePending and PodResizeInProgress conditions of its pods",
+                )
+            logger.info(f"Waiting for the pods of deployment {name} to be resized after {reason}")
+            time.sleep(1)
+        logger.info(f"Pods of deployment {name} resized after {reason}")
+
+    @staticmethod
+    def _resize_state(pod: V1Pod) -> Optional[Tuple[bool, str]]:
+        """
+        None if a pod runs with the resources of its spec. Otherwise whether its resize failed for good, and why
+
+        The kubelet sets PodResizePending or PodResizeInProgress while it works on a resize, and reports the
+        resources it applied in the status of every container. Right after the patch it may not have seen the resize
+        yet, so the resources of the status are compared to the spec as well.
+        """
+        name, _ = name_and_namespace(pod)
+        for condition in (pod.status.conditions if pod.status else None) or []:
+            if condition.type in RESIZE_CONDITIONS and condition.status == "True":
+                text = f"pod {name}: {condition.type} {condition.reason or ''} {condition.message or ''}".strip()
+                return condition.type == "PodResizePending" and condition.reason == "Infeasible", text
+        statuses = {status.name: status for status in (pod.status.container_statuses if pod.status else None) or []}
+        for container in (pod.spec.containers if pod.spec else None) or []:
+            status = statuses.get(container.name)
+            if status is None or status.resources is None:
+                continue
+            wanted = container.resources or client.V1ResourceRequirements()
+            applied = status.resources
+            # the status lists the requests and limits the kubelet applied, only for cpu and memory
+            for kind, spec_values, status_values in (
+                ("requests", wanted.requests or {}, applied.requests or {}),
+                ("limits", wanted.limits or {}, applied.limits or {}),
+            ):
+                spec_values = {k: v for k, v in spec_values.items() if k in ("cpu", "memory")}
+                status_values = {k: v for k, v in status_values.items() if k in ("cpu", "memory")}
+                if not _same_quantities(spec_values, status_values):
+                    return False, f"pod {name}: container {container.name} still runs with {kind} {status_values}"
+        return None
 
     def _autoscalers(self, deployment: V1Deployment) -> List[client.V2HorizontalPodAutoscaler]:
         """The HorizontalPodAutoscalers in the namespace of a deployment that scale it"""

@@ -124,6 +124,28 @@ class Orchestrator(ABC):
         """
 
     @abstractmethod
+    def resize_instances(
+        self, workload: WorkloadSelector, resources: ContainerResources, container: Optional[str] = None
+    ) -> int:
+        """
+        Set the resource requests and limits of a container in every running copy of a workload, without replacing
+        the copies, by default of its main container
+
+        The container gets exactly these requests and limits, as with set_resources, but the workload's own
+        configuration keeps its resources, so copies started later run with those. Copies that already run with these
+        resources are left alone. Returns how many copies were changed. wait_for_resize waits until they run with them.
+        """
+
+    @abstractmethod
+    def wait_for_resize(self, workload: WorkloadSelector, reason: str) -> None:
+        """
+        Wait until every running copy of a workload runs with the resources resize_instances gave it
+
+        reason says what changed, for the log. Raises an OrchestratorException if a resize cannot be done, for example
+        because the node lacks the resources, or does not finish in time.
+        """
+
+    @abstractmethod
     def get_autoscaler(self, workload: WorkloadSelector) -> Optional[AutoscalerSettings]:
         """Return the load-based autoscaler of a workload, None if it has none"""
 

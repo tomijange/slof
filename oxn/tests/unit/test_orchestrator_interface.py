@@ -1,5 +1,5 @@
 import unittest
-from typing import List
+from typing import List, Optional
 from unittest import mock
 
 import yaml
@@ -418,6 +418,93 @@ class KubernetesOrchestratorTest(unittest.TestCase):
         self.orchestrator.set_resources(WORKLOAD, ContainerResources())
         self.apps.patch_namespaced_deployment.assert_not_called()
         wait.assert_not_called()
+
+    def _pod(
+        self,
+        name: str,
+        limits: dict,
+        applied: Optional[dict] = None,
+        phase: str = "Running",
+        condition: Optional[client.V1PodCondition] = None,
+    ) -> client.V1Pod:
+        """A pod of the ad deployment whose container ad has these CPU limits in its spec, and applied in its status"""
+        return client.V1Pod(
+            metadata=client.V1ObjectMeta(name=name, namespace="sue"),
+            spec=client.V1PodSpec(
+                containers=[client.V1Container(name="ad", resources=client.V1ResourceRequirements(limits=limits))]
+            ),
+            status=client.V1PodStatus(
+                phase=phase,
+                conditions=[condition] if condition else None,
+                container_statuses=[
+                    client.V1ContainerStatus(
+                        name="ad",
+                        image="ad:1",
+                        image_id="",
+                        ready=True,
+                        restart_count=0,
+                        resources=client.V1ResourceRequirements(limits=applied if applied is not None else limits),
+                    )
+                ],
+            ),
+        )
+
+    def _pods(self, *pods: client.V1Pod) -> None:
+        self.core.list_namespaced_pod.return_value = client.V1PodList(items=list(pods))
+
+    def test_running_pods_are_resized_in_place_unless_they_have_the_resources(self):
+        self._deployment("ad")
+        self._pods(
+            self._pod("ad-0", {"cpu": "500m"}),
+            self._pod("ad-1", {"cpu": "1"}),
+            self._pod("ad-2", {"cpu": "500m"}, phase="Pending"),
+        )
+        resized = self.orchestrator.resize_instances(WORKLOAD, ContainerResources(limits={"cpu": "1000m"}))
+        self.assertEqual(resized, 1)
+        self.core.patch_namespaced_pod_resize.assert_called_once_with(
+            name="ad-0",
+            namespace="sue",
+            body={"spec": {"containers": [{"name": "ad", "resources": {"limits": {"cpu": "1000m"}}}]}},
+        )
+        self.apps.patch_namespaced_deployment.assert_not_called()
+
+    def test_a_rejected_resize_names_the_pod(self):
+        self._deployment("ad")
+        self._pods(self._pod("ad-0", {"cpu": "500m"}))
+        self.core.patch_namespaced_pod_resize.side_effect = ApiException(status=422, reason="QoS class may not change")
+        with self.assertRaises(OrchestratorException) as raised:
+            self.orchestrator.resize_instances(WORKLOAD, ContainerResources(limits={"cpu": "1"}))
+        self.assertIn("Error while resizing pod ad-0", str(raised.exception.message))
+
+    @mock.patch("oxn.orchestration.kubernetes_orchestrator.time.sleep")
+    def test_waiting_for_a_resize_ends_when_the_status_has_the_resources(self, sleep):
+        self._deployment("ad")
+        in_progress = client.V1PodCondition(type="PodResizeInProgress", status="True")
+        self.core.list_namespaced_pod.side_effect = [
+            client.V1PodList(items=[self._pod("ad-0", {"cpu": "1"}, applied={"cpu": "500m"})]),
+            client.V1PodList(items=[self._pod("ad-0", {"cpu": "1"}, condition=in_progress)]),
+            client.V1PodList(items=[self._pod("ad-0", {"cpu": "1"}, applied={"cpu": "1000m"})]),
+        ]
+        self.orchestrator.wait_for_resize(WORKLOAD, "a test")
+        self.assertEqual(sleep.call_count, 2)
+
+    @mock.patch("oxn.orchestration.kubernetes_orchestrator.time.sleep")
+    def test_an_infeasible_resize_fails_right_away(self, sleep):
+        self._deployment("ad")
+        infeasible = client.V1PodCondition(
+            type="PodResizePending", status="True", reason="Infeasible", message="Node didn't have enough capacity"
+        )
+        self._pods(self._pod("ad-0", {"cpu": "64"}, applied={"cpu": "1"}, condition=infeasible))
+        with self.assertRaises(OrchestratorException) as raised:
+            self.orchestrator.wait_for_resize(WORKLOAD, "a test")
+        self.assertIn("Node didn't have enough capacity", str(raised.exception.message))
+        sleep.assert_not_called()
+
+    def test_setting_the_same_quantities_changes_nothing(self):
+        found = self._deployment("ad")
+        containers(found)[0].resources = client.V1ResourceRequirements(limits={"cpu": "1", "memory": "1Gi"})
+        self.orchestrator.set_resources(WORKLOAD, ContainerResources(limits={"cpu": "1000m", "memory": "1024Mi"}))
+        self.apps.patch_namespaced_deployment.assert_not_called()
 
     def _autoscalers(self, *autoscalers: client.V2HorizontalPodAutoscaler) -> None:
         self.autoscaling.list_namespaced_horizontal_pod_autoscaler.return_value = client.V2HorizontalPodAutoscalerList(
