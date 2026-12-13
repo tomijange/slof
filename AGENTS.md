@@ -16,7 +16,8 @@ SLOF is a framework for experiment-driven evaluation of trade-offs between SLOs 
 |---|---|
 | `oxn/` | The engine: `cli/`, `core/`, `models/`, `treatments/`, `orchestration/`, `loadgen/`, `observability/`, `storage/`, `common/`, `steering/` |
 | `slof/` | Models of the results database (SQLAlchemy) and `connect`, OpenSLO models, the evaluation and the `slof` CLI. Must not import `oxn`, evaluation code imports it alone |
-| `oxn/tests/unit/` | Unit tests, no cluster needed |
+| `oxn/tests/unit/` | Unit tests of `oxn`, no cluster needed |
+| `slof/tests/` | Unit tests of `slof`. Like `slof`, they do not import `oxn` |
 | `oxn/tests/integration/` | Need a running cluster with Prometheus and Jaeger, fail without one |
 | `experiments/` | Experiment specs |
 | `deployments/` | Helm values and the Grafana dashboard |
@@ -49,7 +50,7 @@ Run these before you call a change done:
 
 ```bash
 make lint                 # ruff check, ruff format --check, yamllint --strict, ty check (as in CI)
-python -m pytest oxn/tests/unit
+python -m pytest oxn/tests/unit slof/tests
 ```
 
 - `make format` fixes what Ruff can. Fix yamllint findings by hand.

@@ -4,6 +4,7 @@ SPEC ?= experiments/test.yml
 
 coverage:
 	python -W ignore -m coverage run -m unittest discover -s oxn/tests/
+	python -W ignore -m coverage run --append -m unittest discover -s slof/tests/ -t .
 
 # Checks without changing files, as in CI
 lint:

@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import pathlib
 import subprocess
 import sys
 import tempfile
@@ -15,12 +16,12 @@ from sqlalchemy import Engine, delete
 from sqlalchemy.orm import Session
 
 import slof
-from oxn.tests.unit import test_slo_evaluation as evaluation
 from slof import connect, views
 from slof.cli import main
 from slof.evaluation import EvaluationError, load
 from slof.models import CarbonRecord, Log
 from slof.openslo import from_texts
+from slof.tests import test_slo_evaluation as evaluation
 from slof.ui import data, figures
 from slof.ui.app import OWN, App, pick
 
@@ -232,8 +233,12 @@ class CommandTest(unittest.TestCase):
         self.assertIn("slof ui needs dash", str(raised.exception.code))
         self.assertIn("[ui]", str(raised.exception.code))
 
-    def test_the_ui_imports_without_oxn_and_gevent(self):
-        code = "import sys, slof.ui.app; print(any(m.split('.')[0] in ('oxn', 'gevent') for m in sys.modules))"
+    def test_slof_and_its_tests_import_without_oxn_and_gevent(self):
+        modules = ["slof.cli", "slof.plot", "slof.ui.app"]
+        modules += [f"slof.tests.{path.stem}" for path in pathlib.Path(__file__).parent.glob("test_*.py")]
+        code = (
+            f"import sys, {', '.join(modules)}; print(any(m.split('.')[0] in ('oxn', 'gevent') for m in sys.modules))"
+        )
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=tempfile.gettempdir())
         self.assertEqual(result.stdout.strip(), "False", result.stderr)
 

@@ -90,6 +90,8 @@ See [Reading results](experiments.md#reading-results) and [Evaluation](experimen
 python -m pytest oxn/tests/unit/test_deployment.py oxn/tests/unit/test_installer.py
 ```
 
+The tests of `slof` are in `slof/tests/` and do not import `oxn`. Run them with `python -m pytest slof/tests`.
+
 `make coverage` runs the whole test suite, but parts of it are out of date: several modules do not import and other tests fail. These two files cover the deployment code and the setup guide, and they pass.
 
 ## Lint and format
