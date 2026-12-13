@@ -194,6 +194,45 @@ class Orchestrator(ABC):
         copy exists.
         """
 
+    # Configuration files, reloaded in place by the copies of a workload
+
+    @abstractmethod
+    def get_config_file(self, namespace: str, name: str, key: str) -> str:
+        """
+        Return the text of a configuration file, on Kubernetes the value of key in the ConfigMap name
+
+        Raises an OrchestratorResourceNotFoundException if the file does not exist.
+        """
+
+    @abstractmethod
+    def set_config_file(self, namespace: str, name: str, key: str, text: str) -> None:
+        """
+        Write the text of a configuration file and return right away
+
+        The copies of a workload that mount it see the new text later, see watch_config_file and
+        wait_for_config_reload.
+        """
+
+    @abstractmethod
+    def watch_config_file(
+        self, workload: WorkloadSelector, name: str, key: str, container: Optional[str] = None
+    ) -> None:
+        """
+        Make every copy of a workload reload a configuration file in place whenever its text changes
+
+        The main process of the container, the first one by default, gets SIGHUP, which an OpenTelemetry collector
+        answers by reloading its config without a restart. Returns when every copy watches the file. Copies that
+        watch it already are left alone. A copy started later does not watch it.
+        """
+
+    @abstractmethod
+    def wait_for_config_reload(self, workload: WorkloadSelector, text: str, reason: str, timeout: float = 300) -> None:
+        """
+        Wait until every copy of a workload that watches a configuration file has reloaded it with this text
+
+        Raises an OrchestratorException if a copy failed to signal its process or the timeout passes first.
+        """
+
     # Network faults with tc netem, inside every copy of a workload
 
     @abstractmethod

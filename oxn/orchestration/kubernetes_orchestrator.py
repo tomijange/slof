@@ -7,6 +7,7 @@ Functionality: Implements oxn.models.orchestrator.Orchestrator with the Kubernet
 Connection: Created by the engine for experiment.orchestrator: kubernetes.
 """
 
+import hashlib
 import logging
 import time
 from functools import partial
@@ -55,6 +56,45 @@ OTEL_COLLECTOR = WorkloadSelector(
 
 MANAGED_BY = {"app.kubernetes.io/managed-by": "oxn"}
 """The label of objects oxn creates, such as the HorizontalPodAutoscalers of set_autoscaler"""
+
+RELOADER_CONTAINER = "slof-config-reloader"
+"""The ephemeral container watch_config_file adds to a pod, which signals its process when its config changes"""
+RELOADER_IMAGE = "busybox:1.37"
+RELOADER_MOUNT = "/slof-config"
+RELOADER_SCRIPT = """\
+f="$CONFIG_FILE"
+last=$(md5sum "$f" | cut -d " " -f 1)
+echo "watching $last"
+while true; do
+  sleep 1
+  now=$(md5sum "$f" | cut -d " " -f 1)
+  if [ -n "$now" ] && [ "$now" != "$last" ]; then
+    if kill -HUP 1; then echo "reloaded $now"; else echo "failed $now"; fi
+    last=$now
+  fi
+done
+"""
+"""Prints the MD5 sum of the file it watches, then that of every text it made PID 1 reload. With targetContainerName,
+the ephemeral container shares the PID namespace of the container, whose main process is PID 1 there"""
+
+
+CONFIG_SETTLE_SECONDS = 5
+"""How long a process has to keep running after it reloaded its config, for wait_for_config_reload"""
+
+
+def config_digest(text: str) -> str:
+    """The MD5 sum of a config text as md5sum prints it for the file Kubernetes writes from a ConfigMap"""
+    return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+
+def reloader_state(log: str) -> Optional[Tuple[str, str]]:
+    """The last state the reloader printed, as (watching, reloaded or failed, MD5 sum), None before the first"""
+    for line in reversed(log.splitlines()):
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in ("watching", "reloaded", "failed"):
+            return parts[0], parts[1]
+    return None
+
 
 SERVICE_MONITOR = {"group": "monitoring.coreos.com", "version": "v1", "plural": "servicemonitors"}
 """The API of the ServiceMonitors of the Prometheus operator"""
@@ -377,6 +417,161 @@ class KubernetesOrchestrator(Orchestrator):
                         ContainerLog(instance=name, namespace=namespace, container=each, previous=previous, text=text)
                     )
         return logs
+
+    def get_config_file(self, namespace: str, name: str, key: str) -> str:
+        try:
+            configmap = self.kube_client.read_namespaced_config_map(name=name, namespace=namespace)
+        except ApiException as e:
+            raise OrchestratorResourceNotFoundException(
+                message=f"Cannot read ConfigMap {name} in namespace {namespace}", explanation=str(e.reason)
+            )
+        data = configmap.data or {}
+        if key not in data:
+            raise OrchestratorResourceNotFoundException(
+                message=f"ConfigMap {name} in namespace {namespace} has no key {key}",
+                explanation=f"Its keys are {', '.join(sorted(data)) or 'none'}",
+            )
+        return data[key]
+
+    def set_config_file(self, namespace: str, name: str, key: str, text: str) -> None:
+        try:
+            self.kube_client.patch_namespaced_config_map(name=name, namespace=namespace, body={"data": {key: text}})
+        except ApiException as e:
+            raise OrchestratorException(
+                message=f"Cannot write ConfigMap {name} in namespace {namespace}", explanation=str(e.reason)
+            )
+        logger.info(f"Wrote {key} of ConfigMap {name} in namespace {namespace}, MD5 {config_digest(text)}")
+
+    def watch_config_file(
+        self, workload: WorkloadSelector, name: str, key: str, container: Optional[str] = None
+    ) -> None:
+        pods = self.get_pods(workload.namespace, workload.label_selector, workload.label)
+        if not pods:
+            raise OrchestratorResourceNotFoundException(
+                message=f"No pod with {workload}", explanation="The config file of no pod can be watched"
+            )
+        added = []
+        for pod in pods:
+            pod_name, namespace = name_and_namespace(pod)
+            spec = pod.spec
+            if spec is None:
+                continue
+            if any(c.name == RELOADER_CONTAINER for c in spec.ephemeral_containers or []):
+                logger.info(f"Pod {pod_name} watches its config already")
+                continue
+            volume = next(
+                (v for v in spec.volumes or [] if v.config_map is not None and v.config_map.name == name), None
+            )
+            if volume is None:
+                raise OrchestratorResourceNotFoundException(
+                    message=f"Pod {pod_name} mounts no volume of ConfigMap {name}",
+                    explanation="The reloader watches the file in the volume the container reads it from",
+                )
+            target = next((c for c in spec.containers if container is None or c.name == container), None)
+            if target is None:
+                raise OrchestratorResourceNotFoundException(
+                    message=f"Pod {pod_name} with {workload} has no container {container}",
+                    explanation=f"Its containers are {', '.join(c.name for c in spec.containers)}",
+                )
+            mounts = [m for m in target.volume_mounts or [] if m.name == volume.name]
+            if not mounts or any(m.sub_path for m in mounts):
+                raise OrchestratorException(
+                    message=f"Container {target.name} of pod {pod_name} does not mount ConfigMap {name} as a folder",
+                    explanation="Kubernetes updates a ConfigMap in a mounted folder, not in a mount with subPath",
+                )
+            reloader = {
+                "name": RELOADER_CONTAINER,
+                "image": RELOADER_IMAGE,
+                "targetContainerName": target.name,
+                "command": ["sh", "-c", RELOADER_SCRIPT],
+                "env": [{"name": "CONFIG_FILE", "value": f"{RELOADER_MOUNT}/{key}"}],
+                "volumeMounts": [{"name": volume.name, "mountPath": RELOADER_MOUNT, "readOnly": True}],
+            }
+            try:
+                self.kube_client.patch_namespaced_pod_ephemeralcontainers(
+                    pod_name, namespace, body={"spec": {"ephemeralContainers": [reloader]}}
+                )
+            except ApiException as e:
+                raise OrchestratorException(
+                    message=f"Cannot add the config reloader to pod {pod_name}", explanation=str(e.reason)
+                )
+            added.append((pod_name, namespace))
+        deadline = time.monotonic() + 120
+        for pod_name, namespace in added:
+            while self._reloader_state(pod_name, namespace) is None:
+                if time.monotonic() > deadline:
+                    raise OrchestratorException(
+                        message=f"The config reloader of pod {pod_name} did not start within 120 seconds",
+                        explanation=f"Check the status of its ephemeral container {RELOADER_CONTAINER}, and whether "
+                        f"the node can pull {RELOADER_IMAGE}",
+                    )
+                time.sleep(1)
+            logger.info(f"Pod {pod_name} watches {key} of ConfigMap {name}")
+
+    def _reloader_state(self, pod: str, namespace: str) -> Optional[Tuple[str, str]]:
+        try:
+            log = self.kube_client.read_namespaced_pod_log(pod, namespace, container=RELOADER_CONTAINER, tail_lines=20)
+        except ApiException:
+            # the container is still starting
+            return None
+        return reloader_state(log)
+
+    def _watching_pods(self, workload: WorkloadSelector) -> List[V1Pod]:
+        """The pods of a workload with the reloader. One started after watch_config_file reads the config at its start"""
+        return [
+            pod
+            for pod in self.get_pods(workload.namespace, workload.label_selector, workload.label)
+            if any(c.name == RELOADER_CONTAINER for c in (pod.spec.ephemeral_containers if pod.spec else None) or [])
+        ]
+
+    @staticmethod
+    def _restarts(pod: V1Pod) -> Dict[str, int]:
+        return {s.name: s.restart_count for s in (pod.status.container_statuses if pod.status else None) or []}
+
+    def wait_for_config_reload(self, workload: WorkloadSelector, text: str, reason: str, timeout: float = 300) -> None:
+        digest = config_digest(text)
+        deadline = time.monotonic() + timeout
+        restarts = {name_and_namespace(pod): self._restarts(pod) for pod in self._watching_pods(workload)}
+        while True:
+            pending = []
+            for pod in self._watching_pods(workload):
+                pod_name, namespace = name_and_namespace(pod)
+                state = self._reloader_state(pod_name, namespace)
+                if state == ("failed", digest):
+                    raise OrchestratorException(
+                        message=f"Pod {pod_name} could not reload its config after {reason}",
+                        explanation=f"Its reloader could not signal the process, see the log of {RELOADER_CONTAINER}",
+                    )
+                if state not in (("reloaded", digest), ("watching", digest)):
+                    pending.append(pod_name)
+            if not pending:
+                break
+            if time.monotonic() > deadline:
+                raise OrchestratorException(
+                    message=f"Pods {', '.join(pending)} did not reload their config within {timeout:.0f} seconds "
+                    f"after {reason}",
+                    explanation="Kubernetes updates mounted ConfigMaps after up to a minute and more, by the sync "
+                    "period of the kubelet",
+                )
+            logger.info(f"Waiting for {len(pending)} pods with {workload} to reload their config after {reason}")
+            time.sleep(2)
+        # a collector stops on a config it cannot load, which the reloader does not see
+        time.sleep(CONFIG_SETTLE_SECONDS)
+        for pod in self._watching_pods(workload):
+            pod_name, namespace = name_and_namespace(pod)
+            before = restarts.get((pod_name, namespace), {})
+            statuses = (pod.status.container_statuses if pod.status else None) or []
+            stopped = [
+                s.name
+                for s in statuses
+                if s.restart_count > before.get(s.name, s.restart_count) or s.state is None or s.state.running is None
+            ]
+            if stopped:
+                raise OrchestratorException(
+                    message=f"Container {', '.join(stopped)} of pod {pod_name} stopped after {reason}",
+                    explanation="The process may not accept the new config, see the logs of the container",
+                )
+        logger.info(f"Pods with {workload} reloaded their config after {reason}")
 
     def kill_instance(self, instance: WorkloadInstance) -> None:
         self.kill_pod(client.V1Pod(metadata=client.V1ObjectMeta(name=instance.name, namespace=instance.namespace)))

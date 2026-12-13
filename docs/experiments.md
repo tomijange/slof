@@ -290,6 +290,7 @@ The package says what a treatment changes. The shipped specs run the `telemetry`
 | `empty` | `empty.py` | Changes nothing. With a `duration`, it marks that time in the data, as a baseline |
 | `kube_probl` | `telemetry/` | Sets the collector's probabilistic sampling rate and restarts the collector. Clean keeps the rate |
 | `kubernetes_otel_metrics_interval` | `telemetry/` | Sets `OTEL_METRIC_EXPORT_INTERVAL` of a deployment. Clean keeps the interval. Only takes effect where the service's SDK reads the variable, see [Metric export interval](#metric-export-interval) |
+| `collector_config` | `telemetry/` | Patches the config of an OpenTelemetry collector and makes it reload in place, without a restart, and writes the config from before back. Follows the [carbon curve](#carbon-curve-and-bands) with `bands`, see [Collector config](#collector-config) |
 | `kubernetes_prometheus_interval` | `telemetry/` | Sets the global scrape interval, evaluation interval and scrape timeout of the SUE's Prometheus. Clean keeps them |
 | `delay` | `fault/` | Adds network latency to the pods of a deployment |
 | `empty_kubernetes` | `empty.py` | Like `empty`, but fails with orchestrators other than Kubernetes |
@@ -369,6 +370,51 @@ The demo's other Node service, `payment`, starts with `@opentelemetry/auto-instr
 
 To change the frontend's interval, rebuild its image with an `Instrumentation.js` that passes the variable on, and run it in every variant: build it in an `image` deployment step and set it with the chart's `imageOverride`, or swap it in with `deployment_image`. Without the variable, such an image exports every 60 s like the demo's, so the baseline does not change. Check the interval of a service in the samples its series get in the SUE's Prometheus, or with `rate(otelcol_exporter_sent_metric_points[30s])`.
 
+### Collector config
+
+`collector_config` changes the config of an OpenTelemetry collector while it runs, without a restart. Its `config` is a JSON merge patch of the collector's config file, as `bands` are of params: mappings merge, `null` removes a key, anything else replaces it, lists too. With `bands`, how much telemetry the SUE keeps follows the [carbon curve](#carbon-curve-and-bands), for example fewer sampled traces and only warnings and errors in the logs when the grid is dirty:
+
+```yaml
+treatments:
+  - telemetry:
+      action: collector_config
+      params:
+        namespace: system-under-evaluation
+        label_selector: app.kubernetes.io/name
+        label: opentelemetry-collector
+        configmap: otel-collector-agent
+        key: relay
+      bands:
+        - {}
+        - config:
+            processors:
+              tail_sampling: { policies: [{ name: errors, type: status_code, status_code: { status_codes: [ERROR] } }, { name: share, type: probabilistic, probabilistic: { sampling_percentage: 20 } }] }
+        - config:
+            processors:
+              tail_sampling: { policies: [{ name: errors, type: status_code, status_code: { status_codes: [ERROR] } }, { name: share, type: probabilistic, probabilistic: { sampling_percentage: 5 } }] }
+              filter/severity: { logs: { log_record: ["severity_number > 0 and severity_number < SEVERITY_NUMBER_WARN"] } }
+```
+
+The patch can only change what the config has, so the chart's values need the processors and pipelines the bands tune, here a `tail_sampling` processor on the traces to Jaeger and a `filter/severity` processor on the logs that keeps everything with `log_record: ["false"]`.
+
+| Parameter | Format | Default |
+|---|---|---|
+| `namespace`, `label_selector`, `label` | The pods of the collector. Any pod with the label counts, so a DaemonSet such as the demo's collector works | |
+| `container` | The collector container | The first container of the pod |
+| `configmap`, `key` | The ConfigMap the collector reads its config from and the key of the file, `otel-collector-agent` and `relay` in the OpenTelemetry Demo 0.42 | |
+| `config` | A JSON merge patch of the config. `{}` keeps it as it is | `{}` |
+| `reload_timeout` | How long to wait for every pod to reload, real time | `3m` |
+
+`inject` reads the config, which `clean` writes back, and adds a reloader to every pod of the collector: an ephemeral `busybox:1.37` container named `slof-config-reloader`, which mounts the collector's ConfigMap volume and shares the PID namespace of the collector container. Every second, it compares the MD5 sum of the file with the last one, and on a change sends SIGHUP to the collector, which reloads its config in place in milliseconds. `inject` then writes the patched config to the ConfigMap and waits until the reloader of every pod has printed the MD5 sum of the new text, and 5 seconds more to see that the collector still runs. A change of band writes the config from before with the patch of the new band, and writes nothing if the text stays the same.
+
+- Kubernetes updates the files of a mounted ConfigMap after the sync period of the kubelet and its cache, up to a minute and more. A band change therefore takes effect late, which `ready_at` in the records shows.
+- The collector container has to mount the ConfigMap as a folder. Kubernetes does not update files mounted with `subPath`, and `inject` rejects such pods.
+- The collector stops on a config it cannot load. `oxn` cannot check the patched config before it writes it. Run `otelcol-contrib validate` with the config of every band first. A collector that stops after a reload fails the change with a message.
+- Ephemeral containers cannot be removed. The reloader stays until the pod is deleted, at the latest with the SUE. A pod started after `inject` reads the config of the ConfigMap at its start, without a reloader.
+- The cluster needs to pull `busybox:1.37`.
+
+The treatment writes one record per config to the `treatment_record` table: the `timestamp` it was written, the `config` patch as JSON, the MD5 sum of the text as `digest`, and `ready_at`, when every pod had reloaded it, empty if they did not in time.
+
 ### Carbon curve and bands
 
 `experiment.carbon` replays a fixed carbon intensity curve during the load and sorts it into bands. Treatments with `bands` next to their `params` follow it: they run with the params of the band in place and get the params of the next band when it changes. A treatment does not read the curve itself, so every treatment that can change its params in place can follow it, and several can follow it together. It is open loop: the band changes come from the curve and the time since the replay started, never from what the SUE does. So every run of a spec changes at the same times to the same states, and differences between runs come from the SUE, not from the policy. Carbon-aware systems in practice read a live intensity API, so they cannot be repeated.
@@ -418,7 +464,7 @@ experiment:
 
 `oxn` reads the curve while it parses the spec, so a missing file, a wrong column, times out of order or a window outside the trace stop the run before the deploy. It then plans every evaluation: at each `evaluate_every`, it maps the real time to the trace time, looks up the intensity and picks the band.
 
-`bands` of a treatment has one entry per band of `carbon`, in their order. Each entry is a [JSON merge patch](https://www.rfc-editor.org/rfc/rfc7386) of the treatment's `params`: mappings merge key by key, `null` removes a key, and anything else, lists included, replaces what was there. `{}` runs the band with the params as they are. `oxn` checks the params of every band like `params`, and names the band in its error, for example `band 2: settings.replicas: Input should be greater than or equal to 0`. A treatment with bands needs `stage: load` and no `wait` or `duration`, because the replay decides when it starts and ends. Bands need `carbon`, and their number must match its bands. Only treatments that can change their params in place take bands, of the built-in one `carbon_autoscale`. A treatment can also reject bands that do not fit together, `carbon_autoscale` for example bands with other targets.
+`bands` of a treatment has one entry per band of `carbon`, in their order. Each entry is a [JSON merge patch](https://www.rfc-editor.org/rfc/rfc7386) of the treatment's `params`: mappings merge key by key, `null` removes a key, and anything else, lists included, replaces what was there. `{}` runs the band with the params as they are. `oxn` checks the params of every band like `params`, and names the band in its error, for example `band 2: settings.replicas: Input should be greater than or equal to 0`. A treatment with bands needs `stage: load` and no `wait` or `duration`, because the replay decides when it starts and ends. Bands need `carbon`, and their number must match its bands. Only treatments that can change their params in place take bands, of the built-in ones `carbon_autoscale` and `collector_config`. A treatment can also reject bands that do not fit together, `carbon_autoscale` for example bands with other targets.
 
 The replay starts when the runner reaches the first treatment with bands in the order of the spec. It injects every treatment with bands with the params of the first band, in the order of the spec, and at each band change gives each of them the params of the new band, one after the other. A change that takes long shortens the time until the next one, it does not shift the later ones. When the replay ends after `replay_over`, it cleans them, the last one first, and the next load treatment starts. Load treatments before the first one with bands run before the replay, the others after it.
 

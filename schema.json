@@ -570,6 +570,149 @@
       "title": "CarbonSchedule",
       "type": "object"
     },
+    "CollectorConfigParams": {
+      "additionalProperties": false,
+      "description": "Params of collector_config: the pods of the collector, its config file, and the patch of the config",
+      "properties": {
+        "namespace": {
+          "anyOf": [
+            {
+              "title": "Namespace",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Namespace"
+        },
+        "label_selector": {
+          "anyOf": [
+            {
+              "description": "The label key, for example app.kubernetes.io/name",
+              "title": "Label Selector",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Label Selector",
+          "description": "The label key, for example app.kubernetes.io/name"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "description": "The value of the label, for example recommendation",
+              "title": "Label",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Label",
+          "description": "The value of the label, for example recommendation"
+        },
+        "container": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The collector container, which gets the signal to reload, by default the first container of the pod",
+              "title": "Container"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Container",
+          "description": "The collector container, which gets the signal to reload, by default the first container of the pod"
+        },
+        "configmap": {
+          "anyOf": [
+            {
+              "description": "The ConfigMap the collector reads its config from, mounted as a folder",
+              "minLength": 1,
+              "title": "Configmap",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Configmap",
+          "description": "The ConfigMap the collector reads its config from, mounted as a folder"
+        },
+        "key": {
+          "anyOf": [
+            {
+              "description": "The key of the config file in the ConfigMap, relay in the OpenTelemetry Demo",
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Key",
+          "description": "The key of the config file in the ConfigMap, relay in the OpenTelemetry Demo"
+        },
+        "config": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "description": "A JSON merge patch of the config: mappings merge, null removes a key, anything else replaces it, lists too.\n{} keeps the config as it is",
+              "title": "Config",
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Config",
+          "description": "A JSON merge patch of the config: mappings merge, null removes a key, anything else replaces it, lists too.\n{} keeps the config as it is"
+        },
+        "reload_timeout": {
+          "anyOf": [
+            {
+              "default": "3m",
+              "description": "How long to wait for every pod to reload, real time. Kubernetes updates a mounted ConfigMap after up to a\nminute and more",
+              "examples": [
+                "90s",
+                "1m30s"
+              ],
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Reload Timeout",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Reload Timeout",
+          "description": "How long to wait for every pod to reload, real time. Kubernetes updates a mounted ConfigMap after up to a\nminute and more"
+        }
+      },
+      "required": [
+        "namespace",
+        "label_selector",
+        "label",
+        "configmap",
+        "key"
+      ],
+      "title": "CollectorConfigParams",
+      "type": "object"
+    },
     "ContainerLogs": {
       "additionalProperties": false,
       "description": "The pods whose container logs oxn stores with every run, read before the SUE is torn down, also when the run\nfailed. Pods that are gone by then are not covered",
@@ -3750,7 +3893,8 @@
                 "deployment_image",
                 "deployment_resources",
                 "security_context_kubernetes",
-                "carbon_autoscale"
+                "carbon_autoscale",
+                "collector_config"
               ],
               "description": "The treatment to run, see the params for each action"
             },
@@ -4158,6 +4302,26 @@
             "properties": {
               "params": {
                 "$ref": "#/$defs/CarbonAutoscaleParams"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "const": "collector_config"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          "then": {
+            "description": "Patch the config file of a collector and make every pod of it reload the config in place",
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/CollectorConfigParams"
               }
             }
           }

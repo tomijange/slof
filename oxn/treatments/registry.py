@@ -23,6 +23,7 @@ from oxn.treatments.fault import (
     PacketLossTreatment,
 )
 from oxn.treatments.telemetry import (
+    CollectorConfigTreatment,
     MetricsExportIntervalTreatment,
     ProbabilisticHeadSamplingTreatment,
     PrometheusIntervalTreatment,
@@ -52,6 +53,7 @@ BUILTIN_TREATMENTS: List[type[Treatment]] = [
     DeploymentResourcesTreatment,
     KubernetesApplySecurityContextTreatment,
     CarbonAutoscaleTreatment,
+    CollectorConfigTreatment,
 ]
 """The treatments every registry starts with"""
 
