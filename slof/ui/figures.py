@@ -1,8 +1,8 @@
 """
 The Plotly figures of slof ui: timelines of runs side by side, and the trade-off of attainment against a cost
 
-They use the frames of slof.ui.data and the colors of slof.plot, so a variant has the same color as in the figures of
-slof evaluate.
+They draw the frames and colors of slof.views, as slof.plot does, so a variant has the same color and front as in
+the figures of slof evaluate.
 """
 
 from typing import Dict, List, Optional, Sequence
@@ -13,8 +13,8 @@ from plotly.subplots import make_subplots
 
 from slof.evaluation import ExperimentResults
 from slof.evaluation.results import ObjectiveInfo
-from slof.plot import GRID, OTHER, REFERENCE, TEXT, colors, default_hue, variant_label
-from slof.ui.data import band_segments, series
+from slof.ui.data import band_segments
+from slof.views import GRID, OTHER, REFERENCE, TEXT, colors, default_hue, series, variant_label
 
 ROW_HEIGHT = 170
 """Pixels per row of the timelines"""

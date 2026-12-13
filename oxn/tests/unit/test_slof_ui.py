@@ -15,7 +15,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from oxn.tests.unit import test_slo_evaluation as evaluation
-from slof import connect
+from slof import connect, views
 from slof.cli import main
 from slof.evaluation import EvaluationError, load
 from slof.models import Log, TreatmentRecord
@@ -68,29 +68,29 @@ class UiTest(unittest.TestCase):
         self.assertEqual(runs["variant"].iloc[0], "fast")
 
     def test_timelines_show_the_slis_costs_and_intensity_with_their_objectives(self):
-        self.assertEqual(data.timeline_rows(self.exp), ["success", "p95", "energy", "carbon", "intensity"])
-        p95 = data.series(self.exp, "p95", [FAST])
+        self.assertEqual(views.timeline_rows(self.exp), ["success", "p95", "energy", "carbon", "intensity"])
+        p95 = views.series(self.exp, "p95", [FAST])
         self.assertEqual(set(p95.frame["variant"]), {FAST})
         self.assertEqual([(r.value, r.text) for r in p95.references], [(0.2, "SLO lt 0.2")])
-        self.assertEqual(data.series(self.exp, "success").references[0].text, "target 0.95")
-        self.assertEqual(data.series(self.exp, "energy").label, "energy (W)")
+        self.assertEqual(views.series(self.exp, "success").references[0].text, "target 0.95")
+        self.assertEqual(views.series(self.exp, "energy").label, "energy (W)")
         with self.assertRaises(EvaluationError):
-            data.series(self.exp, "missing")
+            views.series(self.exp, "missing")
 
     def test_bands_become_spans_of_minutes_from_the_first_run(self):
         bands = data.band_segments(self.exp, [FAST, SLOW])
         self.assertEqual(bands.values.tolist(), [[FAST, 2, 0.0, 2.0], [FAST, 0, 2.0, 4.0], [FAST, 1, 4.0, 5.0]])
 
     def test_the_tradeoff_marks_the_front_of_the_objective_and_cost(self):
-        frame = data.tradeoff(self.exp, "latency", "energy").set_index("variant")
+        frame = views.tradeoff(self.exp, "latency", "energy").set_index("variant")
         self.assertEqual(frame.loc[FAST, "attained"], 1.0)
         self.assertEqual(frame.loc[SLOW, "attained"], 0.0)
         # fast attains more, slow costs less: both are on the front
         self.assertTrue(frame["on_view_front"].all())
-        faceted = data.tradeoff(self.exp, "latency", "energy", facet="speed")
+        faceted = views.tradeoff(self.exp, "latency", "energy", facet="speed")
         self.assertEqual(sorted(faceted["facet"]), ["fast", "slow"])
         with self.assertRaises(EvaluationError):
-            data.tradeoff(self.exp, "latency", "watts")
+            views.tradeoff(self.exp, "latency", "watts")
 
     def test_refined_slos_can_be_downloaded_and_read_back(self):
         table = data.refined(self.exp, 0.001, front_only=False)
@@ -119,13 +119,13 @@ class UiTest(unittest.TestCase):
         self.assertIn("Pick", figures.timelines(self.exp, [], ["p95"]).layout.annotations[0].text)
 
     def test_tradeoff_points_carry_their_variant(self):
-        frame = data.tradeoff(self.exp, "latency", "energy")
+        frame = views.tradeoff(self.exp, "latency", "energy")
         figure = figures.tradeoff(self.exp, frame, self.exp.objective("latency"), "energy", None)
         points = [trace for trace in figure.data if trace.mode.startswith("markers")]
         self.assertEqual(sorted(trace.customdata[0][0] for trace in points), [FAST, SLOW])
 
     def test_the_tradeoff_against_a_baseline_shows_what_each_variant_saves(self):
-        frame = data.tradeoff(self.exp, "latency", "energy", baseline=FAST).set_index("variant")
+        frame = views.tradeoff(self.exp, "latency", "energy", baseline=FAST).set_index("variant")
         # slow uses 500 J a step where fast uses 1000 J, and misses the latency objective fast meets
         self.assertAlmostEqual(frame.loc[SLOW, "saved"], 50.0)
         self.assertAlmostEqual(frame.loc[FAST, "saved"], 0.0)
@@ -138,13 +138,13 @@ class UiTest(unittest.TestCase):
         self.assertEqual((points[FAST].marker.symbol, points[FAST].text), ("star", ("cheapest that meets the target",)))
         self.assertIn("saved against fast", figure.layout.xaxis.title.text)
         with self.assertRaises(EvaluationError):
-            data.tradeoff(self.exp, "latency", "energy", baseline="speed=missing")
+            views.tradeoff(self.exp, "latency", "energy", baseline="speed=missing")
 
     def test_the_knee_keeps_the_most_attainment_for_the_least_cost(self):
         # the middle point has 90 % of the gain for half the cost
-        self.assertEqual(data.knee([1.0, 2.0, 3.0], [0.5, 0.95, 1.0]), 1)
-        self.assertIsNone(data.knee([1.0, 2.0, 3.0], [0.5, 0.6, 1.0]))  # below the line: no knee
-        self.assertIsNone(data.knee([1.0, 2.0], [0.5, 1.0]))
+        self.assertEqual(views.knee([1.0, 2.0, 3.0], [0.5, 0.95, 1.0]), 1)
+        self.assertIsNone(views.knee([1.0, 2.0, 3.0], [0.5, 0.6, 1.0]))  # below the line: no knee
+        self.assertIsNone(views.knee([1.0, 2.0], [0.5, 1.0]))
 
     # --- app -----------------------------------------------------------------------------------------------------------
 
@@ -224,3 +224,11 @@ class CommandTest(unittest.TestCase):
         code = "import sys, slof.ui.app; print(any(m.split('.')[0] in ('oxn', 'gevent') for m in sys.modules))"
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=tempfile.gettempdir())
         self.assertEqual(result.stdout.strip(), "False", result.stderr)
+
+    def test_the_ui_and_views_import_without_matplotlib(self):
+        for module in ("slof.views", "slof.ui.app"):
+            code = f"import sys, {module}; print('matplotlib' in sys.modules)"
+            result = subprocess.run(
+                [sys.executable, "-c", code], capture_output=True, text=True, cwd=tempfile.gettempdir()
+            )
+            self.assertEqual(result.stdout.strip(), "False", f"{module}: {result.stderr}")

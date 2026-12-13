@@ -15,6 +15,7 @@ import pandas as pd
 from dash import Dash, Input, Output, State, dcc, html
 from sqlalchemy import Engine
 
+from slof import views
 from slof.evaluation import DEFAULT_MARGIN, ExperimentResults, load
 from slof.evaluation.data import EvaluationError, latest_experiment
 from slof.openslo import OpenSloError
@@ -374,12 +375,12 @@ class App:
             evaluated = exp.runs[[column for column in exp.runs.columns if column not in ("start", "end")]]
             runs_tab = [
                 html.H4(f"Runs evaluated over the {exp.config.window} window"),
-                table(evaluated.assign(variant=evaluated["variant"].map(data.variant_label))),
+                table(evaluated.assign(variant=evaluated["variant"].map(views.variant_label))),
                 html.H4("Every run, failed ones included"),
                 table(runs),
             ]
-            variants = [{"label": data.variant_label(variant), "value": variant} for variant in exp.variants]
-            rows = data.timeline_rows(exp)
+            variants = [{"label": views.variant_label(variant), "value": variant} for variant in exp.variants]
+            rows = views.timeline_rows(exp)
             objectives = [{"label": f"{info.column}: {info.label}", "value": info.column} for info in exp.objectives]
             costs = list(exp.units)
             factors = [factor for factor in exp.factors if factor not in ("variant",)]
@@ -431,7 +432,7 @@ class App:
             return figures.empty("Pick an objective and a cost")
         if baseline is not None and baseline not in exp.variants:
             baseline = None
-        frame = data.tradeoff(exp, objective, cost, facet=facet, require_met="met" in (met or []), baseline=baseline)
+        frame = views.tradeoff(exp, objective, cost, facet=facet, require_met="met" in (met or []), baseline=baseline)
         return figures.tradeoff(exp, frame, exp.objective(objective), cost, facet, baseline)
 
     def pick_from_tradeoff(self, click: Optional[dict], variants: Optional[List[str]]) -> tuple:

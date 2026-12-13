@@ -19,6 +19,10 @@ The evaluation is to find the sweet spot: a configuration that saves much carbon
 
 The trade-off tab has a "compared to" choice, by default the first variant that ran, which is the baseline in most specs. The x axis then is the cost a variant saves against it in percent, from its mean cost, with bars from the lowest and highest cost of its runs. A dotted line marks the baseline at 0. The hover adds the change of the lowest attainment in points.
 
+```{note}
+[Change 49](49-one-source-for-figures.md) moves `tradeoff` and `knee` from `slof.ui.data` to `slof.views`.
+```
+
 `slof.ui.data.tradeoff` marks two sweet spots per panel:
 
 - `cheapest_met`: the cheapest variant whose lowest attainment reaches the objective's target. It keeps the SLO as written for the least cost.

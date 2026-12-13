@@ -11,10 +11,9 @@ Figures of an experiment's results, with matplotlib
 Every function returns the matplotlib Figure, to show in a notebook or save with fig.savefig. Functions that draw one
 panel take ax to draw into a figure of your own.
 
-Colors and columns follow the factors of the matrix. hue is what gets a color: "variant", a factor or a list of
-factors. With up to eight variants, every variant gets its own color. With more, the factor with the fewest levels
-does, and the labels name the variants. columns of timelines works the same way. Eight colors is the most that stay
-apart, also for color-blind readers. Levels past the eighth are gray.
+Colors and columns follow the factors of the matrix, as slof.views picks them for every figure: hue is what gets a
+color, "variant", a factor or a list of factors. columns of timelines works the same way. With more variants than
+colors, the labels name the variants.
 """
 
 from typing import Dict, List, Mapping, Optional, Sequence, Union
@@ -27,100 +26,63 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
 from slof.evaluation.data import EvaluationError
-from slof.evaluation.optimize import pareto
 from slof.evaluation.results import ExperimentResults, ObjectiveInfo
+from slof.views import (
+    GRID,
+    OTHER,
+    REFERENCE,
+    SERIES,
+    TEXT,
+    TEXT_SECONDARY,
+    By,
+    colors,
+    default_hue,
+    legend,
+    level,
+    levels,
+    number,
+    series,
+    timeline_rows,
+    title,
+    variant_label,
+)
+from slof.views import tradeoff as views_tradeoff
 
-SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
-"""Categorical colors in a fixed order that stays apart for color-blind readers"""
-OTHER = "#8a8a8a"
-TEXT = "#191919"
-TEXT_SECONDARY = "#666666"
-GRID = "#e6e6e6"
-REFERENCE = "#555555"
-"""The dashed lines of objectives, targets and thresholds"""
+__all__ = [
+    "GRID",
+    "LINE_WIDTH",
+    "MARKER_SIZE",
+    "OTHER",
+    "REFERENCE",
+    "SERIES",
+    "TEXT",
+    "TEXT_SECONDARY",
+    "By",
+    "attainment_curve",
+    "colors",
+    "default_hue",
+    "level",
+    "reference_line",
+    "style_axes",
+    "timelines",
+    "tradeoff",
+    "variant_label",
+]
 
 LINE_WIDTH = 1.5
 MARKER_SIZE = 7
 MOST_COLUMNS = 6
 """timelines gives every variant a column up to this many variants"""
 
-By = Union[str, Sequence[str], Mapping[str, str]]
-"""variant, a factor of the matrix, a list of factors, or a level per variant, for groups the matrix does not name"""
 
-
-# --- encoding --------------------------------------------------------------------------------------------------------
-
-
-def variant_label(variant: str) -> str:
-    """A short name for a variant: the levels of its factors, such as rust · static, or (no matrix)"""
-    if not variant:
-        return "(no matrix)"
-    return " · ".join(part.split("=", 1)[-1] for part in variant.split(","))
-
-
-def _factors_of(exp: ExperimentResults) -> Dict[str, Dict[str, object]]:
-    return {run.variant: run.factors for run in exp.experiment.runs}
-
-
-def _levels_of(exp: ExperimentResults) -> Dict[str, List[str]]:
-    """The levels of every factor, in the order the experiment ran them"""
-    levels: Dict[str, List[str]] = {}
-    for factors in _factors_of(exp).values():
-        for axis in exp.factors:
-            level = str(factors.get(axis))
-            levels.setdefault(axis, [])
-            if level not in levels[axis]:
-                levels[axis].append(level)
-    return levels
-
-
-def level(exp: ExperimentResults, by: By) -> Dict[str, str]:
-    """What every variant is called by an encoding: its short name, the levels of the given factors, or by's own"""
-    if isinstance(by, Mapping):
-        missing = [variant for variant in exp.variants if variant not in by]
-        if missing:
-            raise EvaluationError(f"no level for the variants {', '.join(missing)}")
-        return {variant: str(by[variant]) for variant in exp.variants}
-    if by == "variant":
-        return {variant: variant_label(variant) for variant in exp.variants}
-    axes = [by] if isinstance(by, str) else list(by)
-    unknown = [axis for axis in axes if axis not in exp.factors]
-    if unknown:
-        raise EvaluationError(f"no factor {', '.join(unknown)}, the factors are: {', '.join(exp.factors) or 'none'}")
-    factors = _factors_of(exp)
-    return {variant: " · ".join(str(factors[variant].get(axis)) for axis in axes) for variant in exp.variants}
-
-
-def default_hue(exp: ExperimentResults) -> By:
-    """variant for up to eight variants, else the factor with the fewest levels, at least two"""
-    if len(exp.variants) <= len(SERIES):
-        return "variant"
-    counts = {axis: len(levels) for axis, levels in _levels_of(exp).items() if 1 < len(levels) <= len(SERIES)}
-    return min(counts, key=lambda axis: counts[axis]) if counts else "variant"
-
-
-def colors(exp: ExperimentResults, hue: Optional[By] = None) -> Dict[str, str]:
-    """The color of every variant under hue, by default_hue. Equal levels share a color"""
-    names = level(exp, hue if hue is not None else default_hue(exp))
-    order = list(dict.fromkeys(names.values()))
-    by_level = {name: SERIES[index] if index < len(SERIES) else OTHER for index, name in enumerate(order)}
-    return {variant: by_level[name] for variant, name in names.items()}
+# --- style -----------------------------------------------------------------------------------------------------------
 
 
 def _legend(
     exp: ExperimentResults, hue: By, palette: Dict[str, str], variants: Optional[Sequence[str]] = None
 ) -> List[Line2D]:
-    names = level(exp, hue)
-    seen: Dict[str, str] = {}
-    for variant in variants if variants is not None else exp.variants:
-        seen.setdefault(names[variant], palette[variant])
-    return [Line2D([], [], color=color, linewidth=LINE_WIDTH, label=name) for name, color in seen.items()]
-
-
-def _title(by: By) -> str:
-    if isinstance(by, Mapping):
-        return ""
-    return by if isinstance(by, str) else " · ".join(by)
+    entries = legend(exp, hue, palette, variants)
+    return [Line2D([], [], color=color, linewidth=LINE_WIDTH, label=name) for name, color in entries.items()]
 
 
 def style_axes(ax: Axes) -> None:
@@ -163,48 +125,13 @@ def _figure_of(ax: Axes) -> Figure:
     return figure
 
 
-def _number(value: float) -> str:
-    return f"{value:.3g}"
-
-
-def _objective_text(info: ObjectiveInfo) -> str:
-    if info.kind == "threshold":
-        return f"SLO {info.op} {_number(info.value or 0)}"
-    return f"target {_number(info.target)}"
-
-
 # --- timelines -------------------------------------------------------------------------------------------------------
-
-
-def _default_rows(exp: ExperimentResults) -> List[str]:
-    rows = list(dict.fromkeys(info.sli for info in exp.objectives))
-    rows += [cost.name for cost in exp.config.costs]
-    if not exp.intensity().empty:
-        rows.append("intensity")
-    return rows
-
-
-def _series(exp: ExperimentResults, row: str) -> "tuple[pd.DataFrame, str, List[ObjectiveInfo]]":
-    """The time series of a row, its y label, and the objectives to draw into it"""
-    if row == "intensity":
-        return exp.intensity().rename(columns={"intensity": "value"}), "carbon intensity\n(gCO₂eq/kWh)", []
-    if row in exp.units:
-        unit = exp.units[row]
-        cost = next(cost for cost in exp.config.costs if cost.name == row)
-        rate = unit if cost.aggregate == "mean" else ("W" if unit == "J" else f"{unit}/s" if unit else "per s")
-        return exp.cost_series(row), f"{row}\n({rate})" if rate else row, []
-    sli = row
-    if exp.slos is None or row not in exp.slos.indicators():
-        sli = exp.objective(row).sli
-    objectives = [info for info in exp.objectives if info.sli == sli]
-    ratio = bool(objectives) and objectives[0].kind == "ratio"
-    return exp.sli(sli), f"{sli}\n(success ratio)" if ratio else sli, objectives
 
 
 def _default_columns(exp: ExperimentResults) -> By:
     if len(exp.variants) <= MOST_COLUMNS:
         return "variant"
-    counts = {axis: len(levels) for axis, levels in _levels_of(exp).items() if len(levels) > 1}
+    counts = {axis: len(values) for axis, values in levels(exp).items() if len(values) > 1}
     return max(counts, key=lambda axis: counts[axis]) if counts else "variant"
 
 
@@ -228,7 +155,7 @@ def timelines(
     a column, by default by the factors the columns leave out. Every run is one line. Both also take a level per
     variant, such as {"rust,static": "static"}, for groups the matrix does not name. variants draws only those.
     """
-    rows = list(rows) if rows is not None else _default_rows(exp)
+    rows = list(rows) if rows is not None else timeline_rows(exp)
     if not rows:
         raise EvaluationError("nothing to draw: the experiment has no SLOs, costs or intensity")
     columns = _default_columns(exp) if columns is None else columns
@@ -241,42 +168,38 @@ def timelines(
     drawn = [variant for variant in exp.variants if variants is None or variant in variants]
     if not drawn:
         raise EvaluationError(f"none of the variants {', '.join(variants or [])} is in the experiment")
-    titles = list(dict.fromkeys(column_of[variant] for variant in drawn))
+    headings = list(dict.fromkeys(column_of[variant] for variant in drawn))
     figure, axes = plt.subplots(
         len(rows),
-        len(titles),
-        figsize=(width * len(titles) + 0.8, height * len(rows) + 0.8),
+        len(headings),
+        figsize=(width * len(headings) + 0.8, height * len(rows) + 0.8),
         sharex=True,
         sharey="row",
         squeeze=False,
         layout="constrained",
     )
     for row_index, row in enumerate(rows):
-        frame, label, objectives = _series(exp, row)
-        frame = frame[frame["variant"].isin(drawn)].assign(_column=frame["variant"].map(column_of))
-        for column_index, title in enumerate(titles):
+        data = series(exp, row, drawn)
+        frame = data.frame.assign(_column=data.frame["variant"].map(column_of))
+        for column_index, heading in enumerate(headings):
             ax = axes[row_index][column_index]
             style_axes(ax)
-            for _run, run_frame in frame[frame._column == title].groupby("run", sort=False):
-                run_frame = run_frame.sort_values("t")
+            for _run, run_frame in frame[frame._column == heading].groupby("run", sort=False):
                 color = palette[str(run_frame["variant"].iloc[0])]
-                ax.plot(run_frame["t"] / 60, run_frame["value"], color=color, linewidth=LINE_WIDTH)
-            for info in objectives:
-                if info.kind == "threshold" and info.value is not None:
-                    reference_line(ax, info.value, _objective_text(info))
-                elif info.kind == "ratio":
-                    reference_line(ax, info.target, _objective_text(info))
-            if row_index == 0 and title:
-                ax.set_title(title, fontsize=9)
+                ax.plot(run_frame["minutes"], run_frame["value"], color=color, linewidth=LINE_WIDTH)
+            for reference in data.references:
+                reference_line(ax, reference.value, reference.text)
+            if row_index == 0 and heading:
+                ax.set_title(heading, fontsize=9)
             if column_index == 0:
-                ax.set_ylabel(label, fontsize=8)
+                ax.set_ylabel(data.label.replace(" (", "\n("), fontsize=8)
             if row_index == len(rows) - 1:
                 ax.set_xlabel("minutes into the window", fontsize=8)
     if hue != columns:
         handles = _legend(exp, hue, palette, drawn)
         figure.legend(
             handles=handles,
-            title=_title(hue),
+            title=title(hue),
             loc="outside upper center",
             ncols=min(8, len(handles)),
             frameon=False,
@@ -311,7 +234,8 @@ def tradeoff(
     x are costs, by default all of them. y are objectives, as columns of summary(), by default all of them. A point
     sits at the mean cost and the lowest attainment of the variant's runs. The bars span the runs: the costs from
     lowest to highest, the attainment up to the highest. Filled points are on the Pareto front of the panel: no other
-    variant attains more for less. The gray line joins them, the dashed line is the target.
+    variant attains more for less. The gray line joins them, the dashed line is the target. The points are those of
+    slof.views.tradeoff, which slof ui draws as well.
 
     labels names the variants at their points: "all", "front" or "none". By default all of up to eight variants, and
     only those on the front with more.
@@ -326,7 +250,6 @@ def tradeoff(
     labels = labels or ("all" if len(exp.variants) <= len(SERIES) else "front")
     if labels not in ("all", "front", "none"):
         raise EvaluationError(f"labels is all, front or none, got {labels}")
-    summary = exp.summary(by="variant")
     palette = colors(exp, hue)
     if ax is None:
         figure, axes = plt.subplots(
@@ -337,17 +260,16 @@ def tradeoff(
     for row, objective in enumerate(ys):
         info = exp.objective(objective)
         for column, cost in enumerate(xs):
-            _tradeoff_panel(axes[row][column], summary, info, cost, exp.units.get(cost), palette, labels)
+            points = views_tradeoff(exp, objective, cost)
+            _tradeoff_panel(axes[row][column], points, info, cost, exp.units.get(cost), palette, labels)
     if hue != "variant" or labels == "none":
         handles = [
-            Line2D(
-                [], [], color=line.get_color(), marker="o", linestyle="", markersize=MARKER_SIZE, label=line.get_label()
-            )
-            for line in _legend(exp, hue, palette)
+            Line2D([], [], color=color, marker="o", linestyle="", markersize=MARKER_SIZE, label=name)
+            for name, color in legend(exp, hue, palette).items()
         ]
         figure.legend(
             handles=handles,
-            title=_title(hue),
+            title=title(hue),
             loc="outside upper center",
             ncols=min(8, len(handles)),
             frameon=False,
@@ -359,26 +281,25 @@ def tradeoff(
 
 def _tradeoff_panel(
     ax: Axes,
-    summary: pd.DataFrame,
+    points: pd.DataFrame,
     info: ObjectiveInfo,
     cost: str,
     unit: Optional[str],
     palette: Dict[str, str],
     labels: str,
 ) -> None:
+    """One panel of tradeoff from the frame of slof.views.tradeoff"""
     style_axes(ax)
     ax.grid(True, axis="x", color=GRID, linewidth=0.8)
-    y_column = f"{info.column}.min"
-    points = summary.dropna(subset=[cost, y_column])
-    front = pareto(points, maximize=[y_column], minimize=[cost])
-    for index, point in points.iterrows():
+    points = points.dropna(subset=["cost", "attained"])
+    for _, point in points.iterrows():
         color = palette.get(point["variant"], OTHER)
-        on_front = bool(front[index])
+        on_front = bool(point["on_view_front"])
         ax.errorbar(
-            point[cost],
-            point[y_column],
-            xerr=[[point[cost] - point[f"{cost}.min"]], [point[f"{cost}.max"] - point[cost]]],
-            yerr=[[0], [point[f"{info.column}.max"] - point[y_column]]],
+            point["cost"],
+            point["attained"],
+            xerr=[[point["cost"] - point["cost_min"]], [point["cost_max"] - point["cost"]]],
+            yerr=[[0], [point["attained_max"] - point["attained"]]],
             fmt="o",
             color=color,
             markerfacecolor=color if on_front else "white",
@@ -391,17 +312,17 @@ def _tradeoff_panel(
         )
         if labels == "all" or (labels == "front" and on_front):
             ax.annotate(
-                variant_label(point["variant"]),
-                (point[cost], point[y_column]),
+                point["label"],
+                (point["cost"], point["attained"]),
                 xytext=(6, -3),
                 textcoords="offset points",
                 fontsize=7,
                 color=TEXT,
             )
-    on_front = points[front].sort_values(cost)
-    if len(on_front) > 1:
-        ax.plot(on_front[cost], on_front[y_column], color=TEXT_SECONDARY, linewidth=1, zorder=1)
-    reference_line(ax, info.target, f"target {_number(info.target)}")
+    front = points[points["on_view_front"]].sort_values("cost")
+    if len(front) > 1:
+        ax.plot(front["cost"], front["attained"], color=TEXT_SECONDARY, linewidth=1, zorder=1)
+    reference_line(ax, info.target, f"target {number(info.target)}")
     ax.set_xlabel(f"{cost} ({unit})" if unit else cost, fontsize=8)
     ax.set_ylabel(f"{info.column}\nlowest attainment", fontsize=8)
 
@@ -437,12 +358,12 @@ def attainment_curve(
     for _run, part in curve.groupby("run", sort=False):
         color = palette[str(part["variant"].iloc[0])]
         ax.plot(part["threshold"], part["attained"], color=color, linewidth=LINE_WIDTH)
-    reference_line(ax, info.target, f"target {_number(info.target)}")
+    reference_line(ax, info.target, f"target {number(info.target)}")
     if info.value is not None:
-        reference_line(ax, info.value, f"written {info.op} {_number(info.value)}", horizontal=False)
+        reference_line(ax, info.value, f"written {info.op} {number(info.value)}", horizontal=False)
     handles = _legend(exp, hue, palette)
     if len(handles) > 1:
-        ax.legend(handles=handles, title=_title(hue), frameon=False, fontsize=7, title_fontsize=7, loc="best")
+        ax.legend(handles=handles, title=title(hue), frameon=False, fontsize=7, title_fontsize=7, loc="best")
     if not curve.empty:
         if xmax is None:
             xmax = max(float(curve["threshold"].quantile(0.95)), 1.5 * (info.value or 0))

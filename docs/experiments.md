@@ -929,6 +929,8 @@ Colors and columns follow the factors of the matrix. `hue` is what gets a color:
 
 `slof.plot.style_axes(ax)` and `slof.plot.reference_line(ax, value, text)` give figures of your own the same look and dashed objective lines.
 
+What the figures show comes from `slof.views`, which `slof ui` draws as well: `colors(exp, hue)` and `variant_label`, `series(exp, row)` with a row of the timelines as a frame and its reference lines, and `tradeoff(exp, objective, cost)` with one row per variant, its front in that panel and the sweet spots. Use them for figures in another library with the same colors and fronts.
+
 ### Refined objectives
 
 `refine()` gives, for every variant over all its runs, the tightest objective it met:
@@ -960,4 +962,4 @@ Then open `http://127.0.0.1:8050`. It serves on `127.0.0.1` by default, so only 
 | Refine | The refined objectives of the variants on the front, or of every variant, at a chosen margin, and a download of the refined SLOs of a variant, the file `slof evaluate` writes, to run the next experiment with |
 | Logs | The [container logs](#container-logs) of every run, failed ones included, filtered by a regular expression |
 
-The colors are those of `slof.plot`, so a variant looks the same as in the report. An experiment is loaded when first opened and kept while the server runs, so a database that oxn is still writing to shows new runs only after a restart of `slof ui`.
+The colors, rows and fronts come from `slof.views`, as those of `slof.plot` do, so a variant looks the same as in the report. An experiment is loaded when first opened and kept while the server runs, so a database that oxn is still writing to shows new runs only after a restart of `slof ui`.
