@@ -31,6 +31,10 @@ The demo's collector image is distroless, so it has no shell to send a signal fr
 
 A test with `otel/opentelemetry-collector-contrib:0.160.0` and the reloader in Docker, sharing the PID namespace as on Kubernetes, reloaded a patched config in 25 ms without a restart, with the MD5 sum `oxn` computed. An invalid config made the collector exit with status 1 after the reload.
 
+```{note}
+The reloader watched the file of the key's name, `relay`, but the collector chart mounts the key as `relay.yaml`. So it never reported a sum, `inject` gave up after 120 seconds and the collector kept its config. [Change 47](47-collector-config-path.md) watches the path of the key in the volume and fails the run when a pod cannot watch it.
+```
+
 **Why.** The ephemeral container needs no change to the chart and no image of SLOF, and reading its log needs only the permissions `oxn` uses for container logs.
 
 **What this breaks.** Nothing. An own orchestrator has to implement the four methods.
@@ -45,6 +49,7 @@ A test with `otel/opentelemetry-collector-contrib:0.160.0` and the reloader in D
 |---|---|
 | Kubernetes updates a mounted ConfigMap after up to a minute and more, so a band change of the config takes effect later than the band. | Open, `ready_at` shows the delay |
 | `oxn` cannot validate the patched config. An invalid one stops the collector, and the change fails with a message. | Open |
+| The reloader watched the file of the key's name, which a volume with `items` does not have, and `inject` then changed nothing without failing the run. | Fixed in [47](47-collector-config-path.md) |
 | The reloader stays in the pods until they are deleted, and pods started after `inject` have none. | By design of ephemeral containers |
 | The cluster needs to pull `busybox:1.37`, and the image is not configurable. | Open |
 | The collector has to be PID 1 of its container and reload on SIGHUP, as the OpenTelemetry collector does. | By design |

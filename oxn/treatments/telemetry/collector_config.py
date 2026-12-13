@@ -64,9 +64,11 @@ class CollectorConfigTreatment(Treatment[CollectorConfigParams]):
     """
     Patch the config file of a collector and make every pod of it reload the config in place
 
-    inject reads the config, adds a reloader to every pod and writes the patched config. clean writes the config from
-    before back. Each waits until every pod reloaded, up to reload_timeout. A pod started after inject reads the config
-    of the ConfigMap when it starts, without the reloader.
+    inject reads the config, adds a reloader to every pod and writes the patched config. If it cannot add the reloader
+    to every pod, it raises and fails the run, as the collector would keep its config. clean writes the config from
+    before back. Each waits until every pod reloaded, up to reload_timeout. A reload that does not happen in time is a
+    message and a record without ready_at. A pod started after inject reads the config of the ConfigMap when it starts,
+    without the reloader.
     """
 
     action = "collector_config"
@@ -115,7 +117,11 @@ class CollectorConfigTreatment(Treatment[CollectorConfigParams]):
         return config
 
     def inject(self) -> None:
-        """Read the config, which clean writes back, add a reloader to every pod, and write the patched config"""
+        """
+        Read the config, which clean writes back, add a reloader to every pod, and write the patched config
+
+        :raises OxnException: if a pod cannot watch the config, so the run fails instead of keeping the config
+        """
         super().inject()
         try:
             original = self._read()
@@ -124,9 +130,11 @@ class CollectorConfigTreatment(Treatment[CollectorConfigParams]):
                 self.params.workload, self.params.configmap, self.params.key, self.params.container
             )
         except OxnException as e:
-            self.messages.append(str(e.message))
-            self.messages.append(f"{self.name} changes nothing, it could not watch the config of every pod")
-            return
+            # a run whose collector keeps its config would look like one that changed it, so it fails
+            raise OxnException(
+                message=f"{self.name} cannot change the config of the collector, it could not watch every pod",
+                explanation=str(e),
+            )
         self.original = self.written = original
         self._apply(self.params)
 

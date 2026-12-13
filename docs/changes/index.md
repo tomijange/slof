@@ -51,6 +51,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 44-carbon-curve
 45-collector-config
 46-gauge-costs
+47-collector-config-path
 ```
 
 ## In order
@@ -103,6 +104,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 44 | [Carbon curve of the spec](44-carbon-curve.md) | `experiment.carbon` replays a carbon intensity curve and sorts it into bands, in mode `follow` or `fixed`. Treatments follow it with `bands`, one merge patch of their params per band. Every evaluation is stored in `carbon_record`. `carbon_autoscale` takes one state as params |
 | 45 | [Collector config reloaded in place](45-collector-config.md) | `collector_config` applies a JSON merge patch to the config of an OpenTelemetry collector and makes every pod reload it on SIGHUP through an ephemeral reloader container, without a restart, also per band of the carbon curve |
 | 46 | [Costs from a gauge of power](46-gauge-costs.md) | `gauge: true` lets an `increase` or `carbon` cost integrate a gauge of a rate per second, such as watts, over time. So a cost can charge the SUE a share of the node's idle power by what it reserves |
+| 47 | [Collector config at the mounted path](47-collector-config-path.md) | The reloader of `collector_config` watches the file at the path the volume mounts the key at, such as `relay.yaml` in the collector chart, and a pod it cannot watch fails the run instead of leaving the collector's config as it was |
 
 ## GOXN and now
 
@@ -135,7 +137,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Watching a run | Only the log, responses after the run | `--dashboard`, a live Grafana dashboard per run, kept pinned afterwards | [24](24-live-dashboard.md#the-dashboard) | [Experiments](../experiments.md#live-dashboard) |
 | Load generator | In `system-under-evaluation` or in the `oxn` process with gevent, untagged image, only the first locust file, no metrics, pods outlive a failed run | Always in the cluster, in `oxn-loadgen`, `locustio/locust:2.37.9` or `loadgen.image`, every locust file and data file, `locust_*` metrics scraped by Prometheus, removed after an error. `oxn` does not import Locust or gevent | [25](25-in-cluster-locust.md#own-namespace), [29](29-locust-image.md#the-image-field), [35](35-in-cluster-locust-only.md#locust-in-the-cluster-only) | [Locust](../tools/locust.md#managed-by-oxn), [Experiment design](../experiment-design.md#what-gets-measured) |
 | Logs of the SUE | Gone with the SUE | The container logs of the pods in `logs`, stored with every run, failed ones included, and read with `slof.logs` | [42](42-container-logs.md#the-logs-section) | [Experiments](../experiments.md#container-logs) |
-| Collector config | `kube_probl` sets the sampling percentage and restarts the collector | `collector_config` patches any part of the config and reloads it in place, also along the carbon curve | [45](45-collector-config.md#the-treatment) | [Experiments](../experiments.md#collector-config) |
+| Collector config | `kube_probl` sets the sampling percentage and restarts the collector | `collector_config` patches any part of the config and reloads it in place, also along the carbon curve | [45](45-collector-config.md#the-treatment), [47](47-collector-config-path.md#the-mounted-path) | [Experiments](../experiments.md#collector-config) |
 | Missing data | A response without data aborts the run | It is skipped with a warning | [6](06-skip-missing-responses.md#skipping-responses-without-data) | [Experiments](../experiments.md#results) |
 | Resource accounting | `--accounting` with Docker container statistics | Removed, CPU and energy come from responses | [12](12-remove-docker-compose.md#resource-accounting) | [Experiment design](../experiment-design.md#responses) |
 | Logging | One uncoloured format, some modules on the root logger | Module loggers, coloured console, timings | [7](07-logging.md#console-format) | [Experiments](../experiments.md#running-an-experiment) |
@@ -179,6 +181,7 @@ What the changes so far leave open:
 | One carbon curve per spec, and the treatments with bands change one after the other. | [44](44-carbon-curve.md#known-limitations) |
 | A band change of `collector_config` waits for the kubelet to update the ConfigMap, and the patched config is not validated. | [45](45-collector-config.md#known-limitations) |
 | A gauge cost is integrated at the `step` of the evaluation section, linearly between samples. | [46](46-gauge-costs.md#known-limitations) |
+| A reload of `collector_config` that does not happen in time after a band change is a message, not a failed run. | [47](47-collector-config-path.md#known-limitations) |
 | Logs of pods that are gone when a run ends, lines Kubernetes already rotated away, and the logs of interrupted runs are not stored. | [42](42-container-logs.md#known-limitations) |
 | `slof ui` loads an experiment once per server, computes costs per request, cannot split the trade-off by a replayed day that is only part of a level's name, and serves without a login. | [43](43-slof-ui.md#known-limitations) |
 

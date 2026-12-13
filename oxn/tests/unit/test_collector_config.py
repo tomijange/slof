@@ -144,15 +144,16 @@ class TreatmentTest(unittest.TestCase):
         treatment.clean()
         sue.set_config_file.assert_not_called()
 
-    def test_nothing_changes_if_the_pods_cannot_be_watched(self):
+    def test_pods_that_cannot_be_watched_fail_the_run_and_change_nothing(self):
         sue = orchestrator()
         sue.watch_config_file.side_effect = OrchestratorException(message="Pod otel-0 mounts no volume")
         treatment = self._treatment(sue, config=REDUCED)
-        treatment.inject()
+        with self.assertRaises(OxnException) as raised:
+            treatment.inject()
+        self.assertIn("Pod otel-0 mounts no volume", str(raised.exception.explanation))
         treatment.change_params(params())
         treatment.clean()
         sue.set_config_file.assert_not_called()
-        self.assertIn("Pod otel-0 mounts no volume", treatment.messages)
         self.assertIsNone(treatment.records())
 
     def test_a_reload_that_does_not_happen_is_a_message(self):
@@ -206,8 +207,12 @@ class TreatmentTest(unittest.TestCase):
 
 
 def collector_pod(
-    ephemeral: bool = False, sub_path: Optional[str] = None, configmap: str = "otel-collector-agent"
+    ephemeral: bool = False,
+    sub_path: Optional[str] = None,
+    configmap: str = "otel-collector-agent",
+    items: Optional[Dict[str, str]] = None,
 ) -> client.V1Pod:
+    """A collector pod that mounts a ConfigMap, with items as key to path, as the collector chart does"""
     return client.V1Pod(
         metadata=client.V1ObjectMeta(name="otel-0", namespace="sue"),
         spec=client.V1PodSpec(
@@ -224,7 +229,12 @@ def collector_pod(
             volumes=[
                 client.V1Volume(
                     name="opentelemetry-collector-configmap",
-                    config_map=client.V1ConfigMapVolumeSource(name=configmap),
+                    config_map=client.V1ConfigMapVolumeSource(
+                        name=configmap,
+                        items=[client.V1KeyToPath(key=key, path=path) for key, path in items.items()]
+                        if items
+                        else None,
+                    ),
                 )
             ],
             ephemeral_containers=[client.V1EphemeralContainer(name=RELOADER_CONTAINER)] if ephemeral else None,
@@ -281,6 +291,31 @@ class KubernetesConfigFileTest(unittest.TestCase):
         )
         self.assertIn("kill -HUP 1", reloader["command"][2])
         self.assertEqual(self.core.read_namespaced_pod_log.call_count, 3)
+
+    def test_the_reloader_watches_the_path_of_the_key_in_the_volume(self):
+        # the collector chart mounts key relay as relay.yaml, so there is no file relay
+        self._pods(collector_pod(items={"relay": "relay.yaml"}))
+        self.logs["otel-0"] = "watching abc\n"
+        self.orchestrator.watch_config_file(COLLECTOR, "otel-collector-agent", "relay")
+        args = self.core.patch_namespaced_pod_ephemeralcontainers.call_args
+        (reloader,) = args.kwargs["body"]["spec"]["ephemeralContainers"]
+        self.assertEqual(reloader["env"], [{"name": "CONFIG_FILE", "value": "/slof-config/relay.yaml"}])
+
+    def test_a_key_the_volume_leaves_out_is_rejected(self):
+        self._pods(collector_pod(items={"other": "other.yaml"}))
+        with self.assertRaises(OrchestratorResourceNotFoundException) as raised:
+            self.orchestrator.watch_config_file(COLLECTOR, "otel-collector-agent", "relay")
+        self.assertIn("does not mount key relay", str(raised.exception.message))
+        self.assertIn("only the keys other", str(raised.exception.explanation))
+        self.core.patch_namespaced_pod_ephemeralcontainers.assert_not_called()
+
+    def test_a_reloader_that_finds_no_file_fails_right_away(self):
+        self._pods(collector_pod())
+        self.logs["otel-0"] = [ApiException(status=400), "missing /slof-config/relay\n"]
+        with self.assertRaises(OrchestratorException) as raised:
+            self.orchestrator.watch_config_file(COLLECTOR, "otel-collector-agent", "relay")
+        self.assertIn("found no file /slof-config/relay", str(raised.exception.message))
+        self.assertEqual(self.core.read_namespaced_pod_log.call_count, 2)
 
     def test_a_pod_that_watches_already_is_left_alone(self):
         self._pods(collector_pod(ephemeral=True))
@@ -368,6 +403,9 @@ class KubernetesConfigFileTest(unittest.TestCase):
     def test_the_state_is_the_last_line_of_the_reloader(self):
         self.assertIsNone(reloader_state(""))
         self.assertEqual(reloader_state("watching a\nreloaded b\nsh: noise\n"), ("reloaded", "b"))
+        self.assertEqual(reloader_state("missing /slof-config/relay\n"), ("missing", "/slof-config/relay"))
+        # what the reloader printed before it checked the file: md5sum found none, so there is no sum
+        self.assertIsNone(reloader_state("watching \n"))
         self.assertEqual(config_digest("a: 1\n"), hashlib.md5(b"a: 1\n").hexdigest())
 
 

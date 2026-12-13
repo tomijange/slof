@@ -63,6 +63,10 @@ RELOADER_IMAGE = "busybox:1.37"
 RELOADER_MOUNT = "/slof-config"
 RELOADER_SCRIPT = """\
 f="$CONFIG_FILE"
+if [ ! -f "$f" ]; then
+  echo "missing $f"
+  exit 1
+fi
 last=$(md5sum "$f" | cut -d " " -f 1)
 echo "watching $last"
 while true; do
@@ -74,8 +78,9 @@ while true; do
   fi
 done
 """
-"""Prints the MD5 sum of the file it watches, then that of every text it made PID 1 reload. With targetContainerName,
-the ephemeral container shares the PID namespace of the container, whose main process is PID 1 there"""
+"""Prints the MD5 sum of the file it watches, then that of every text it made PID 1 reload, or that the file is missing
+and stops. With targetContainerName, the ephemeral container shares the PID namespace of the container, whose main
+process is PID 1 there"""
 
 
 CONFIG_SETTLE_SECONDS = 5
@@ -87,11 +92,26 @@ def config_digest(text: str) -> str:
     return hashlib.md5(text.encode("utf-8")).hexdigest()
 
 
+def config_map_path(volume: client.V1ConfigMapVolumeSource, key: str) -> Optional[str]:
+    """
+    The path of the file of a key in a ConfigMap volume, None if the volume leaves the key out
+
+    Without items, every key is a file of its name. With items, only the keys listed are, at their path, as the
+    OpenTelemetry collector chart mounts key relay as relay.yaml
+    """
+    if not volume.items:
+        return key
+    return next((item.path for item in volume.items if item.key == key), None)
+
+
 def reloader_state(log: str) -> Optional[Tuple[str, str]]:
-    """The last state the reloader printed, as (watching, reloaded or failed, MD5 sum), None before the first"""
+    """
+    The last state the reloader printed, None before the first: (watching, reloaded or failed, MD5 sum), or (missing,
+    the path it did not find)
+    """
     for line in reversed(log.splitlines()):
         parts = line.split()
-        if len(parts) == 2 and parts[0] in ("watching", "reloaded", "failed"):
+        if len(parts) == 2 and parts[0] in ("watching", "reloaded", "failed", "missing"):
             return parts[0], parts[1]
     return None
 
@@ -462,11 +482,12 @@ class KubernetesOrchestrator(Orchestrator):
             volume = next(
                 (v for v in spec.volumes or [] if v.config_map is not None and v.config_map.name == name), None
             )
-            if volume is None:
+            if volume is None or volume.config_map is None:
                 raise OrchestratorResourceNotFoundException(
                     message=f"Pod {pod_name} mounts no volume of ConfigMap {name}",
                     explanation="The reloader watches the file in the volume the container reads it from",
                 )
+            source = volume.config_map
             target = next((c for c in spec.containers if container is None or c.name == container), None)
             if target is None:
                 raise OrchestratorResourceNotFoundException(
@@ -479,12 +500,19 @@ class KubernetesOrchestrator(Orchestrator):
                     message=f"Container {target.name} of pod {pod_name} does not mount ConfigMap {name} as a folder",
                     explanation="Kubernetes updates a ConfigMap in a mounted folder, not in a mount with subPath",
                 )
+            path = config_map_path(source, key)
+            if path is None:
+                raise OrchestratorResourceNotFoundException(
+                    message=f"Pod {pod_name} does not mount key {key} of ConfigMap {name}",
+                    explanation=f"Its volume {volume.name} mounts only the keys "
+                    f"{', '.join(item.key for item in source.items or [])}",
+                )
             reloader = {
                 "name": RELOADER_CONTAINER,
                 "image": RELOADER_IMAGE,
                 "targetContainerName": target.name,
                 "command": ["sh", "-c", RELOADER_SCRIPT],
-                "env": [{"name": "CONFIG_FILE", "value": f"{RELOADER_MOUNT}/{key}"}],
+                "env": [{"name": "CONFIG_FILE", "value": f"{RELOADER_MOUNT}/{path}"}],
                 "volumeMounts": [{"name": volume.name, "mountPath": RELOADER_MOUNT, "readOnly": True}],
             }
             try:
@@ -498,7 +526,7 @@ class KubernetesOrchestrator(Orchestrator):
             added.append((pod_name, namespace))
         deadline = time.monotonic() + 120
         for pod_name, namespace in added:
-            while self._reloader_state(pod_name, namespace) is None:
+            while (state := self._reloader_state(pod_name, namespace)) is None:
                 if time.monotonic() > deadline:
                     raise OrchestratorException(
                         message=f"The config reloader of pod {pod_name} did not start within 120 seconds",
@@ -506,6 +534,12 @@ class KubernetesOrchestrator(Orchestrator):
                         f"the node can pull {RELOADER_IMAGE}",
                     )
                 time.sleep(1)
+            if state[0] == "missing":
+                raise OrchestratorException(
+                    message=f"The config reloader of pod {pod_name} found no file {state[1]}",
+                    explanation=f"It watches the file of key {key} of ConfigMap {name} where the pod's volume mounts "
+                    "it, so the collector would never reload the config",
+                )
             logger.info(f"Pod {pod_name} watches {key} of ConfigMap {name}")
 
     def _reloader_state(self, pod: str, namespace: str) -> Optional[Tuple[str, str]]:
