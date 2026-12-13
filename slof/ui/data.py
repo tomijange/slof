@@ -173,16 +173,42 @@ def band_segments(exp: ExperimentResults, variants: Sequence[str]) -> pd.DataFra
 # --- trade-off ---------------------------------------------------------------------------------------------------------
 
 
+def knee(cost: Sequence[float], attained: Sequence[float]) -> Optional[int]:
+    """
+    The position of the knee of a front, given by its points in the order of their cost: the point that keeps the
+    largest share of the front's range of attainment for the smallest share of its range of cost. Both ranges are
+    scaled to 0..1, and the knee is where attainment exceeds cost the most, so above the line from the cheapest to the
+    best point. None for fewer than 3 points, or if no point is above that line
+    """
+    if len(cost) < 3:
+        return None
+    x = pd.Series(cost, dtype=float)
+    y = pd.Series(attained, dtype=float)
+    if x.max() == x.min() or y.max() == y.min():
+        return None
+    gain = (y - y.min()) / (y.max() - y.min()) - (x - x.min()) / (x.max() - x.min())
+    best = int(gain.to_numpy().argmax())
+    return best if gain.iloc[best] > 1e-9 else None
+
+
 def tradeoff(
-    exp: ExperimentResults, objective: str, cost: str, facet: Optional[str] = None, require_met: bool = False
+    exp: ExperimentResults,
+    objective: str,
+    cost: str,
+    facet: Optional[str] = None,
+    require_met: bool = False,
+    baseline: Optional[str] = None,
 ) -> pd.DataFrame:
     """
     One row per variant: variant, label, facet, runs, the lowest and mean attainment of objective, the mean, lowest
     and highest cost, met, on_front (of every objective and cost) and on_view_front, the front of this objective
-    against this cost inside its facet
+    against this cost inside its facet. Per facet, cheapest_met marks the cheapest variant whose lowest attainment
+    reaches the objective's target, and knee the knee of the view front, see knee: the sweet spots
 
     facet is a factor that splits the variants into panels, such as the recommendation service. The lowest attainment
-    is what the front and refined objectives use, so it is what the view plots.
+    is what the front and refined objectives use, so it is what the view plots. With a baseline variant, saved,
+    saved_min and saved_max are the cost saved against its mean cost in percent, from the mean, lowest and highest
+    cost, and attained_change the lowest attainment less the baseline's
     """
     info = exp.objective(objective)
     if cost not in exp.units:
@@ -191,8 +217,11 @@ def tradeoff(
         raise EvaluationError(f"no factor {facet}, the factors are: {', '.join(exp.factors) or 'none'}")
     variants = exp.summary(by="variant", require_met=require_met)
     columns = ["variant", "label", "facet", "runs", "attained", "attained_mean", "cost", "cost_min", "cost_max", "met"]
+    columns += ["on_front", "on_view_front", "cheapest_met", "knee"]
+    if baseline is not None:
+        columns += ["saved", "saved_min", "saved_max", "attained_change"]
     if variants.empty:
-        return pd.DataFrame(columns=columns + ["on_front", "on_view_front"])
+        return pd.DataFrame(columns=columns)
     column = info.column
     frame = pd.DataFrame(
         {
@@ -210,6 +239,8 @@ def tradeoff(
         }
     )
     frame["on_view_front"] = False
+    frame["cheapest_met"] = False
+    frame["knee"] = False
     for _, part in frame.groupby("facet", sort=False):
         candidates = part[part["met"]] if require_met else part
         candidates = candidates.dropna(subset=["attained", "cost"])
@@ -217,7 +248,24 @@ def tradeoff(
             continue
         front = pareto(candidates, maximize=["attained"], minimize=["cost"])
         frame.loc[front[front].index, "on_view_front"] = True
-    return frame.reset_index(drop=True)
+        meeting = candidates[candidates["attained"] >= info.target]
+        if not meeting.empty:
+            frame.loc[meeting["cost"].idxmin(), "cheapest_met"] = True
+        ordered = candidates[front].sort_values(["cost", "attained"])
+        position = knee(ordered["cost"].tolist(), ordered["attained"].tolist())
+        if position is not None:
+            frame.loc[ordered.index[position], "knee"] = True
+    if baseline is not None:
+        if baseline not in set(frame["variant"]):
+            raise EvaluationError(f"no variant {baseline} to compare with, it may have been left out by the curve")
+        base = frame.loc[frame["variant"] == baseline].iloc[0]
+        if pd.isna(base["cost"]) or base["cost"] == 0:
+            raise EvaluationError(f"{variant_label(baseline)} has no {cost} to compare with")
+        frame["saved"] = (base["cost"] - frame["cost"]) / base["cost"] * 100
+        frame["saved_min"] = (base["cost"] - frame["cost_max"]) / base["cost"] * 100
+        frame["saved_max"] = (base["cost"] - frame["cost_min"]) / base["cost"] * 100
+        frame["attained_change"] = frame["attained"] - base["attained"]
+    return frame.reset_index(drop=True)[columns]
 
 
 # --- refine ------------------------------------------------------------------------------------------------------------

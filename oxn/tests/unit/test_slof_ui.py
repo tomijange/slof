@@ -21,7 +21,7 @@ from slof.evaluation import EvaluationError, load
 from slof.models import Log, TreatmentRecord
 from slof.openslo import from_texts
 from slof.ui import data, figures
-from slof.ui.app import App, pick
+from slof.ui.app import OWN, App, pick
 
 FAST, SLOW = "speed=fast", "speed=slow"
 
@@ -121,8 +121,30 @@ class UiTest(unittest.TestCase):
     def test_tradeoff_points_carry_their_variant(self):
         frame = data.tradeoff(self.exp, "latency", "energy")
         figure = figures.tradeoff(self.exp, frame, self.exp.objective("latency"), "energy", None)
-        points = [trace for trace in figure.data if trace.mode == "markers"]
+        points = [trace for trace in figure.data if trace.mode.startswith("markers")]
         self.assertEqual(sorted(trace.customdata[0][0] for trace in points), [FAST, SLOW])
+
+    def test_the_tradeoff_against_a_baseline_shows_what_each_variant_saves(self):
+        frame = data.tradeoff(self.exp, "latency", "energy", baseline=FAST).set_index("variant")
+        # slow uses 500 J a step where fast uses 1000 J, and misses the latency objective fast meets
+        self.assertAlmostEqual(frame.loc[SLOW, "saved"], 50.0)
+        self.assertAlmostEqual(frame.loc[FAST, "saved"], 0.0)
+        self.assertAlmostEqual(frame.loc[SLOW, "attained_change"], -1.0)
+        self.assertEqual(frame["cheapest_met"].to_dict(), {FAST: True, SLOW: False})
+        self.assertFalse(frame["knee"].any())  # two points have no knee
+        figure = figures.tradeoff(self.exp, frame.reset_index(), self.exp.objective("latency"), "energy", None, FAST)
+        points = {trace.customdata[0][0]: trace for trace in figure.data if trace.mode.startswith("markers")}
+        self.assertEqual(points[SLOW].x, (50.0,))
+        self.assertEqual((points[FAST].marker.symbol, points[FAST].text), ("star", ("cheapest that meets the target",)))
+        self.assertIn("saved against fast", figure.layout.xaxis.title.text)
+        with self.assertRaises(EvaluationError):
+            data.tradeoff(self.exp, "latency", "energy", baseline="speed=missing")
+
+    def test_the_knee_keeps_the_most_attainment_for_the_least_cost(self):
+        # the middle point has 90 % of the gain for half the cost
+        self.assertEqual(data.knee([1.0, 2.0, 3.0], [0.5, 0.95, 1.0]), 1)
+        self.assertIsNone(data.knee([1.0, 2.0, 3.0], [0.5, 0.6, 1.0]))  # below the line: no knee
+        self.assertIsNone(data.knee([1.0, 2.0], [0.5, 1.0]))
 
     # --- app -----------------------------------------------------------------------------------------------------------
 
@@ -135,12 +157,14 @@ class UiTest(unittest.TestCase):
         self.assertEqual(filled[3], [FAST, SLOW])
         self.assertEqual(filled[7], "availability")
         self.assertEqual(filled[9], "energy")
-        figure = app.tradeoff(1, "latency", "carbon", "speed", [])
-        self.assertEqual(len([trace for trace in figure.data if trace.mode == "markers"]), 2)
+        self.assertEqual((filled[-2][0]["value"], filled[-1]), (FAST, FAST))
+        figure = app.tradeoff(1, OWN, "latency", "carbon", "speed", [])
+        self.assertEqual(len([trace for trace in figure.data if trace.mode.startswith("markers")]), 2)
+        self.assertEqual(app.select_curves(1), ([{"label": "the curve each run replayed", "value": OWN}], OWN))
 
     def test_errors_are_shown_instead_of_failing(self):
         app = App(self.engine)
-        figure = app.tradeoff(1, "missing", "energy", None, [])
+        figure = app.tradeoff(1, OWN, "missing", "energy", None, [])
         self.assertIn("no objective missing", figure.layout.annotations[0].text)
         self.assertTrue(app.log(1, 0, "(")[0].startswith("not a regular expression:"))
 
@@ -151,13 +175,36 @@ class UiTest(unittest.TestCase):
         self.assertEqual(pick(None, [FAST])[1], pick({"points": []}, [FAST])[1])
 
     def test_the_download_is_the_refined_slos_of_the_variant(self):
-        download = App(self.engine).download(1, 1, FAST, None)
+        download = App(self.engine).download(1, 1, OWN, FAST, None)
         self.assertEqual(download["filename"], "slos-speed=fast.yaml")
         self.assertEqual(len(list(yaml.safe_load_all(download["content"]))), 2)
 
     def test_an_unknown_experiment_is_rejected(self):
         with self.assertRaises(EvaluationError):
             App(self.engine, experiment=7)
+
+
+class CurveUiTest(unittest.TestCase):
+    """The experiment of CurveTest: a static run and two that follow the bands, of two replayed days"""
+
+    path: str
+
+    def setUp(self):
+        evaluation.CurveTest.setUp(self)  # ty: ignore[invalid-argument-type]
+        self.engine = connect(self.path, read_only=True)
+        self.addCleanup(self.engine.dispose)
+
+    def test_the_carbon_of_every_run_can_be_weighed_with_one_day(self):
+        app = App(self.engine)
+        options, value = app.select_curves(1)
+        self.assertEqual([option["value"] for option in options], [OWN, "2025-04-04", "2025-03-21"])
+        self.assertEqual(value, OWN)
+        self.assertEqual(len(app.select_experiment(1, OWN)[2]), 3)
+        day_b = app.select_experiment(1, "2025-03-21")
+        self.assertEqual(day_b[3], ["setup=static", "setup=follow-b"])
+        self.assertIn("left out", str(day_b[0]))
+        # a curve the experiment does not have falls back to each run's own
+        self.assertEqual(len(app.results.get(1, "2024-01-01").variants), 3)
 
 
 class CommandTest(unittest.TestCase):

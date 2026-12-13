@@ -749,7 +749,8 @@ Every frame starts with the same **key columns**: `run`, `variant`, `repetition`
 | `spans(response)` | Span of a trace response | `t`, `trace_id`, `span_id`, `operation`, `service`, `start_us`, `duration_us` |
 | `treatments()` | Treatment | `treatment`, `action`, `stage`, `params`, `started_at` and `ended_at` relative to the window |
 | `records(treatment=None)` | Treatment record | `t`, `timestamp`, `treatment` and one column per field, such as `intensity` and `band` |
-| `intensity()` | Record with a carbon intensity | `t`, `timestamp`, `intensity` in gCO₂eq/kWh |
+| `intensity()` | Record with a carbon intensity | `t`, `timestamp`, `intensity` in gCO₂eq/kWh, the one the run's carbon is weighed with |
+| `replayed()` | Run with a [carbon curve](#carbon-curve-and-bands) | `curve`, the day or start of the window it replayed, and `follows`, whether its treatments followed the bands |
 | `loadgen()` | Endpoint of the load | `method`, `name`, `requests`, `failures` and response times |
 
 Runs that failed or have no load window are left out and listed in `exp.warnings`. `slof.logs` covers them as well: it gives the [container logs](#container-logs) of every run of an experiment, with the run's `variant` and `status`:
@@ -891,6 +892,31 @@ With `counter: true`, the events are what the counters grew by, handled like `in
 
 `on_front` marks the **Pareto front**: the variants that no other variant beats on every objective and every cost at once, with a higher lowest attainment and lower mean costs. Variants that tie on all of them are all kept. The lowest attainment is used because an SLO has to hold in every run, not on average. With `require_met`, only variants that met every objective can be on the front. With many objectives and costs, most variants end up on the front, because each is best at something. `slof.pareto` computes the front of any columns of any frame, such as one objective against one cost.
 
+### Weighing with another day
+
+Carbon weighs a run's energy with the intensity of the curve it replayed. A run whose treatments only record the curve, or hold one band in mode `fixed`, does the same on any day, so its energy can be weighed with another day afterwards, without running it again. Only runs that follow the bands need a run per day.
+
+```python
+exp.curves  # ['2025-04-04', '2025-03-21']: the days the runs replayed
+day = exp.with_curve("2025-03-21")  # the results of that day
+day.summary(by="variant")
+```
+
+`with_curve(curve)` returns the results of one curve. Every run that did not follow the bands gets, at each of its evaluations, the intensity the curve has at the same `trace_time`, the seconds into the replayed window. Runs that followed the bands of another curve acted on that day, so they are left out, and a warning says how many. Runs that followed this curve keep their own. `with_curve(None)` goes back to each run's own curve. A curve is named by `intensity.start` of the spec, the date alone for a start at midnight, with placeholders of the matrix resolved from the run's factors, so a spec can give every carbon-following variant a day of its own:
+
+```yaml
+matrix:
+  setup:
+    static: { day: "2025-04-04T00:00:00Z" }
+    carbon-2025-03-21: { day: "2025-03-21T00:00:00Z" }
+experiment:
+  carbon:
+    intensity:
+      start: ${{ setup.day }}
+```
+
+Whether a run followed the bands comes from the database and the spec: a band was applied in it, and its `carbon.mode` is `follow`.
+
 ### Figures
 
 `slof.plot` draws with matplotlib and returns the figure, to show in a notebook or save with `savefig`. Functions that draw one panel take `ax`, to draw into a figure of your own.
@@ -924,13 +950,13 @@ slof ui                                        # oxn.sqlite in the working direc
 slof ui --db results/sampling.sqlite --experiment 3 --port 8050
 ```
 
-Then open `http://127.0.0.1:8050`. It serves on `127.0.0.1` by default, so only this machine reaches it. `--host 0.0.0.0` serves it to the network, without any login. The experiment can be switched in the page. Its tabs follow the loop of an experiment, compare runs, trade off, refine and rerun:
+Then open `http://127.0.0.1:8050`. It serves on `127.0.0.1` by default, so only this machine reaches it. `--host 0.0.0.0` serves it to the network, without any login. The experiment can be switched in the page, and so can the curve its carbon is weighed with: each run's own, or one day for all, see [Weighing with another day](#weighing-with-another-day). Its tabs follow the loop of an experiment, compare runs, trade off, refine and rerun:
 
 | Tab | Shows |
 |---|---|
 | Runs | The warnings of the experiment, the runs evaluated over its window, and every run with its status, failed ones with their phase and error |
 | Timelines | The chosen variants side by side, one row per SLI, cost and the carbon intensity, every run a line over the minutes of its window. Dashed lines are the objectives. The bands a treatment recorded, such as those of `carbon_autoscale`, shade the columns, darker for a higher band |
-| Trade-off | The lowest attainment of an objective against the mean of a cost, one point per variant, optionally one panel per level of a factor. Bars span the cost of the variant's runs. Filled points are on the Pareto front of every objective and cost, the line joins the front of the pair shown, diamonds missed an objective. Clicking a point shows its variant in the timelines |
+| Trade-off | The lowest attainment of an objective against the mean of a cost, one point per variant, optionally one panel per level of a factor. Compared to a variant, by default the first that ran, the x axis is the cost each variant saves against it in percent, further right is cheaper, and the hover gives the change in attainment in points. Bars span the cost of the variant's runs. Filled points are on the Pareto front of every objective and cost, the line joins the front of the pair shown, diamonds missed an objective. Stars mark the sweet spots: the knee of the front, the point that keeps the largest share of the front's attainment for the smallest share of its cost, and the cheapest variant that meets the target. Clicking a point shows its variant in the timelines |
 | Refine | The refined objectives of the variants on the front, or of every variant, at a chosen margin, and a download of the refined SLOs of a variant, the file `slof evaluate` writes, to run the next experiment with |
 | Logs | The [container logs](#container-logs) of every run, failed ones included, filtered by a regular expression |
 

@@ -133,6 +133,24 @@ def samples_of_runs(engine: Engine, run_ids: List[int], response: str) -> pd.Dat
     return frame.sort_values(["run", "timestamp"], kind="stable").reset_index(drop=True)
 
 
+def carbon_records(engine: Engine, run_ids: List[int]) -> pd.DataFrame:
+    """
+    The evaluations of experiment.carbon of several runs, in one query: run, timestamp, trace_time, intensity and
+    applied, whether treatments with bands took the band of a change there
+    """
+    query = select(
+        CarbonRecord.run_id.label("run"),
+        CarbonRecord.timestamp,
+        CarbonRecord.trace_time,
+        CarbonRecord.intensity,
+        CarbonRecord.applied_at,
+    ).where(CarbonRecord.run_id.in_(run_ids))
+    frame = pd.read_sql(query, engine)
+    frame["applied"] = frame["applied_at"].notna()
+    frame = frame.drop(columns=["applied_at"])
+    return frame.sort_values(["run", "timestamp"], kind="stable").reset_index(drop=True)
+
+
 def intensity_records(engine: Engine, run_id: int) -> pd.DataFrame:
     """
     timestamp and intensity the run replayed: its evaluations of experiment.carbon, or in experiments from before the

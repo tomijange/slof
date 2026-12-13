@@ -112,13 +112,32 @@ def timelines(exp: ExperimentResults, variants: Sequence[str], rows: Sequence[st
     return _layout(figure, ROW_HEIGHT * len(rows) + 110)
 
 
+def _sweet_spot_text(row: pd.Series) -> str:
+    """The label of a sweet spot of the trade-off, empty for the other points"""
+    names = []
+    if row["knee"]:
+        names.append("sweet spot")
+    if row["cheapest_met"]:
+        names.append("cheapest that meets the target")
+    return ", ".join(names)
+
+
 def tradeoff(
-    exp: ExperimentResults, frame: pd.DataFrame, info: ObjectiveInfo, cost: str, facet: Optional[str]
+    exp: ExperimentResults,
+    frame: pd.DataFrame,
+    info: ObjectiveInfo,
+    cost: str,
+    facet: Optional[str],
+    baseline: Optional[str] = None,
 ) -> go.Figure:
     """
     The lowest attainment of an objective against the mean of a cost, one point per variant, a panel per level of
     facet. The bars span the cost of the variant's runs. Filled points are on the Pareto front of every objective
     and cost, the line joins the front of this objective and cost. Clicking a point gives its variant as customdata
+
+    With a baseline, the x axis is the cost saved against the baseline in percent, so further right is cheaper, and
+    the baseline is at 0. Stars mark the sweet spots of tradeoff: the knee of the front, and the cheapest variant that
+    meets the target, both labelled.
     """
     if frame.empty:
         return empty("No variant to compare")
@@ -133,27 +152,41 @@ def tradeoff(
     )
     shown: Dict[str, bool] = {}
     unit = exp.units.get(cost)
+    relative = baseline is not None and "saved" in frame
+    x, low, high = ("saved", "saved_min", "saved_max") if relative else ("cost", "cost_min", "cost_max")
     for column, level in enumerate(facets, start=1):
         part = frame[frame["facet"] == level]
         for _, row in part.iterrows():
             variant = row["variant"]
             color = palette.get(variant, OTHER)
+            spot = _sweet_spot_text(row)
+            if relative:
+                change = row["attained_change"]
+                compared = (
+                    f"{cost} saved: %{{x:.1f}}% ({row['cost']:.4g}{f' {unit}' if unit else ''})<br>"
+                    f"lowest attainment: %{{y:.5g}} ({change * 100:+.2f} points)<br>"
+                )
+            else:
+                compared = f"{cost}: %{{x:.4g}}{f' {unit}' if unit else ''}<br>lowest attainment: %{{y:.5g}}<br>"
             figure.add_trace(
                 go.Scatter(
-                    x=[row["cost"]],
+                    x=[row[x]],
                     y=[row["attained"]],
-                    mode="markers",
+                    mode="markers+text" if spot else "markers",
+                    text=[spot] if spot else None,
+                    textposition="top center",
+                    textfont={"size": 11, "color": TEXT},
                     marker={
-                        "size": 13,
+                        "size": 20 if spot else 13,
                         "color": color if row["on_front"] else "white",
                         "line": {"color": color, "width": 2},
-                        "symbol": "circle" if row["met"] else "diamond",
+                        "symbol": "star" if spot else ("circle" if row["met"] else "diamond"),
                     },
                     error_x={
                         "type": "data",
                         "symmetric": False,
-                        "array": [row["cost_max"] - row["cost"]],
-                        "arrayminus": [row["cost"] - row["cost_min"]],
+                        "array": [row[high] - row[x]],
+                        "arrayminus": [row[x] - row[low]],
                         "color": color,
                         "thickness": 1,
                     },
@@ -162,8 +195,8 @@ def tradeoff(
                     showlegend=not shown.get(variant, False),
                     customdata=[[variant]],
                     hovertemplate=(
-                        f"<b>{row['label']}</b><br>{cost}: %{{x:.4g}}{f' {unit}' if unit else ''}<br>"
-                        f"lowest attainment: %{{y:.5g}}<br>mean attainment: {row['attained_mean']:.5g}<br>"
+                        f"<b>{row['label']}</b>{f' ({spot})' if spot else ''}<br>{compared}"
+                        f"mean attainment: {row['attained_mean']:.5g}<br>"
                         f"runs: {row['runs']}, met all: {'yes' if row['met'] else 'no'}, "
                         f"on the front: {'yes' if row['on_front'] else 'no'}<extra></extra>"
                     ),
@@ -172,11 +205,11 @@ def tradeoff(
                 col=column,
             )
             shown[variant] = True
-        front = part[part["on_view_front"]].sort_values("cost")
+        front = part[part["on_view_front"]].sort_values(x)
         if len(front) > 1:
             figure.add_trace(
                 go.Scatter(
-                    x=front["cost"],
+                    x=front[x],
                     y=front["attained"],
                     mode="lines",
                     line={"color": REFERENCE, "width": 1},
@@ -194,7 +227,19 @@ def tradeoff(
             row=1,
             col=column,
         )
-        figure.update_xaxes(title_text=f"{cost} ({unit})" if unit else cost, row=1, col=column)
+        if relative:
+            figure.add_vline(
+                x=0,
+                line={"color": REFERENCE, "dash": "dot", "width": 1},
+                annotation_text=variant_label(str(baseline)) if column == 1 else None,
+                annotation_font={"size": 10, "color": REFERENCE},
+                row=1,
+                col=column,
+            )
+            title = f"{cost} saved against {variant_label(str(baseline))} (%)"
+        else:
+            title = f"{cost} ({unit})" if unit else cost
+        figure.update_xaxes(title_text=title, row=1, col=column)
     figure.update_yaxes(title_text=f"lowest attainment<br>{info.column}", row=1, col=1)
     figure.update_layout(legend={"title": {"text": "variant"}, "font": {"size": 11}})
-    return _layout(figure, 520)
+    return _layout(figure, 560)

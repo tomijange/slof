@@ -24,6 +24,8 @@ MOST_DEFAULT_VARIANTS = 2
 """How many variants the timelines show before the user picks some"""
 MOST_TIMELINE_VARIANTS = 4
 """How many variants clicking points in the trade-off keeps in the timelines, the last ones clicked"""
+OWN = "own"
+"""The choice of the curve selector that weighs every run with the curve it replayed itself"""
 
 PAGE = {"fontFamily": "system-ui, sans-serif", "maxWidth": "1500px", "margin": "0 auto", "padding": "0 16px"}
 CONTROLS = {"display": "flex", "gap": "12px", "flexWrap": "wrap", "alignItems": "center", "margin": "12px 0"}
@@ -64,12 +66,20 @@ class Results:
         self.lock = threading.RLock()
         """ExperimentResults caches what it computes, so one callback at a time uses them"""
         self._loaded: Dict[int, ExperimentResults] = {}
+        self._weighed: Dict[tuple, ExperimentResults] = {}
         self._logs: Dict[int, pd.DataFrame] = {}
 
-    def get(self, experiment: int) -> ExperimentResults:
+    def get(self, experiment: int, curve: Optional[str] = None) -> ExperimentResults:
+        """The results of an experiment, with every run's carbon weighed with curve, or its own for None or OWN"""
         if experiment not in self._loaded:
             self._loaded[experiment] = load(self.engine, experiment)
-        return self._loaded[experiment]
+        own = self._loaded[experiment]
+        # a curve of the experiment picked before stays picked for a moment when another experiment is picked
+        if curve in (None, OWN) or curve not in own.curves:
+            return own
+        if (experiment, curve) not in self._weighed:
+            self._weighed[(experiment, curve)] = own.with_curve(curve)
+        return self._weighed[(experiment, curve)]
 
     def logs(self, experiment: int) -> pd.DataFrame:
         if experiment not in self._logs:
@@ -146,6 +156,7 @@ class App:
                     [
                         dropdown("objective", "objective"),
                         dropdown("cost", "cost"),
+                        dropdown("baseline", "compared to", clearable=True),
                         dropdown("facet", "panel per level of", clearable=True),
                         dcc.Checklist(
                             id="require-met",
@@ -159,8 +170,11 @@ class App:
                 ),
                 html.P(
                     "One point per variant at its lowest attainment and its mean cost, bars span the cost of its "
-                    "runs. Filled points are on the Pareto front of every objective and cost, the line joins the front "
-                    "of this pair, diamonds missed an objective. Click a point to see its variant in the timelines.",
+                    "runs. Compared to a variant, the cost is what a variant saves against it, so further right is "
+                    "cheaper. Filled points are on the Pareto front of every objective and cost, the line joins the "
+                    "front of this pair, diamonds missed an objective. Stars are the sweet spots: the knee of the "
+                    "front, which keeps the most attainment for the least cost, and the cheapest variant that meets "
+                    "the target. Click a point to see its variant in the timelines.",
                     style=NOTE,
                 ),
                 dcc.Loading(dcc.Graph(id="tradeoff", config={"displaylogo": False})),
@@ -238,7 +252,14 @@ class App:
                                 dcc.Dropdown(id="experiment", options=options, value=chosen, clearable=False),
                             ],
                             style=FIELD,
-                        )
+                        ),
+                        html.Div(
+                            [
+                                html.Label("carbon weighed with the intensity of", style=NOTE),
+                                dcc.Dropdown(id="curve", value=OWN, clearable=False),
+                            ],
+                            style=FIELD,
+                        ),
                     ],
                     style=CONTROLS,
                 ),
@@ -252,6 +273,11 @@ class App:
 
     def _callbacks(self) -> None:
         app = self.dash
+        app.callback(
+            Output("curve", "options"),
+            Output("curve", "value"),
+            Input("experiment", "value"),
+        )(self.select_curves)
         app.callback(
             Output("warnings", "children"),
             Output("runs", "children"),
@@ -269,21 +295,27 @@ class App:
             Output("refine-variant", "value"),
             Output("log", "options"),
             Output("log", "value"),
+            Output("baseline", "options"),
+            Output("baseline", "value"),
             Input("experiment", "value"),
+            Input("curve", "value"),
         )(self.select_experiment)
         app.callback(
             Output("timelines", "figure"),
             Input("experiment", "value"),
+            Input("curve", "value"),
             Input("variants", "value"),
             Input("rows", "value"),
         )(self.timelines)
         app.callback(
             Output("tradeoff", "figure"),
             Input("experiment", "value"),
+            Input("curve", "value"),
             Input("objective", "value"),
             Input("cost", "value"),
             Input("facet", "value"),
             Input("require-met", "value"),
+            Input("baseline", "value"),
         )(self.tradeoff)
         app.callback(
             Output("variants", "value", allow_duplicate=True),
@@ -295,6 +327,7 @@ class App:
         app.callback(
             Output("refined", "children"),
             Input("experiment", "value"),
+            Input("curve", "value"),
             Input("front-only", "value"),
             Input("margin", "value"),
             Input("require-met", "value"),
@@ -303,6 +336,7 @@ class App:
             Output("download", "data"),
             Input("download-button", "n_clicks"),
             State("experiment", "value"),
+            State("curve", "value"),
             State("refine-variant", "value"),
             State("margin", "value"),
             prevent_initial_call=True,
@@ -315,17 +349,27 @@ class App:
             Input("log-pattern", "value"),
         )(self.log)
 
-    def select_experiment(self, experiment: int) -> tuple:
-        """Fill the runs tab and the choices of every other tab for an experiment"""
+    def select_curves(self, experiment: int) -> tuple:
+        """The curves the runs of an experiment replayed, to weigh every run's carbon with one of them"""
+        own = {"label": "the curve each run replayed", "value": OWN}
+        with self.results.lock:
+            try:
+                curves = self.results.get(experiment).curves
+            except (EvaluationError, OpenSloError):
+                return [own], OWN
+        return [own] + [{"label": curve, "value": curve} for curve in curves], OWN
+
+    def select_experiment(self, experiment: int, curve: Optional[str] = OWN) -> tuple:
+        """Fill the runs tab and the choices of every other tab for an experiment and the curve its carbon uses"""
         with self.results.lock:
             runs = data.run_table(self.results.engine, experiment)
             log_options = data.log_options(self.results.logs(experiment))
             first_log = log_options[0]["value"] if log_options else None
             try:
-                exp = self.results.get(experiment)
+                exp = self.results.get(experiment, curve)
             except (EvaluationError, OpenSloError) as error:
                 nothing: tuple = ([], [], [], None, [], None, [], None, [], None)
-                return (_error_div(_message(error)), table(runs), *nothing, log_options, first_log)
+                return (_error_div(_message(error)), table(runs), *nothing, log_options, first_log, [], None)
             warnings = [html.Li(warning) for warning in exp.warnings]
             evaluated = exp.runs[[column for column in exp.runs.columns if column not in ("start", "end")]]
             runs_tab = [
@@ -358,31 +402,47 @@ class App:
                 refine_choice,
                 log_options,
                 first_log,
+                variants,
+                # the first variant to run is the baseline in most specs
+                exp.variants[0] if exp.variants else None,
             )
 
     @_guarded(figures.empty)
-    def timelines(self, experiment: int, variants: Optional[List[str]], rows: Optional[List[str]]) -> Any:
-        return figures.timelines(self.results.get(experiment), variants or [], rows or [])
+    def timelines(
+        self, experiment: int, curve: Optional[str], variants: Optional[List[str]], rows: Optional[List[str]]
+    ) -> Any:
+        return figures.timelines(self.results.get(experiment, curve), variants or [], rows or [])
 
     @_guarded(figures.empty)
     def tradeoff(
-        self, experiment: int, objective: Optional[str], cost: Optional[str], facet: Optional[str], met: List[str]
+        self,
+        experiment: int,
+        curve: Optional[str],
+        objective: Optional[str],
+        cost: Optional[str],
+        facet: Optional[str],
+        met: List[str],
+        baseline: Optional[str] = None,
     ) -> Any:
-        exp = self.results.get(experiment)
+        exp = self.results.get(experiment, curve)
         if not exp.objectives:
             return figures.empty(f"Experiment {experiment} has no SLOs to trade off")
         if objective is None or cost is None:
             return figures.empty("Pick an objective and a cost")
-        frame = data.tradeoff(exp, objective, cost, facet=facet, require_met="met" in (met or []))
-        return figures.tradeoff(exp, frame, exp.objective(objective), cost, facet)
+        if baseline is not None and baseline not in exp.variants:
+            baseline = None
+        frame = data.tradeoff(exp, objective, cost, facet=facet, require_met="met" in (met or []), baseline=baseline)
+        return figures.tradeoff(exp, frame, exp.objective(objective), cost, facet, baseline)
 
     def pick_from_tradeoff(self, click: Optional[dict], variants: Optional[List[str]]) -> tuple:
         """Add the variant of a clicked point to the timelines and show them"""
         return pick(click, variants)
 
     @_guarded(_error_div)
-    def refined(self, experiment: int, front_only: List[str], margin: Optional[float], met: List[str]) -> Any:
-        exp = self.results.get(experiment)
+    def refined(
+        self, experiment: int, curve: Optional[str], front_only: List[str], margin: Optional[float], met: List[str]
+    ) -> Any:
+        exp = self.results.get(experiment, curve)
         if not exp.objectives:
             return _error_div(f"Experiment {experiment} has no SLOs to refine")
         margin = DEFAULT_MARGIN if margin is None else float(margin)
@@ -392,11 +452,13 @@ class App:
         return table(frame)
 
     @_guarded(lambda message: None)
-    def download(self, _clicks: int, experiment: int, variant: Optional[str], margin: Optional[float]) -> Any:
+    def download(
+        self, _clicks: int, experiment: int, curve: Optional[str], variant: Optional[str], margin: Optional[float]
+    ) -> Any:
         if variant is None:
             return dash.no_update
         name, text = data.refined_file(
-            self.results.get(experiment), variant, DEFAULT_MARGIN if margin is None else float(margin)
+            self.results.get(experiment, curve), variant, DEFAULT_MARGIN if margin is None else float(margin)
         )
         return {"content": text, "filename": name, "type": "application/yaml"}
 

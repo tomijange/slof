@@ -15,6 +15,7 @@ be grouped, merged and plotted by them. Time series carry timestamp, the unix ti
 start of the run's window, so the runs of an experiment line up.
 """
 
+import dataclasses
 import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional, Sequence, Union
@@ -28,10 +29,12 @@ from sqlalchemy.orm import Session
 from slof.database import DEFAULT_DATABASE, connect
 from slof.evaluation.config import EvaluationConfig, Window, from_spec_yaml
 from slof.evaluation.costs import JOULES_PER_KWH, aggregate, intensity_at, steps_of
+from slof.evaluation.curves import replayed, weighed_with
 from slof.evaluation.data import (
     EvaluationError,
     ExperimentData,
     RunWindow,
+    carbon_records,
     intensity_records,
     latest_experiment,
     load_experiment,
@@ -212,6 +215,12 @@ class ExperimentResults:
         self.config = config
         """The evaluation section: window and costs"""
         self._cache = _Cache()
+        self.curve: Optional[str] = None
+        """The replayed curve every run's carbon is weighed with, see with_curve. None: each run's own"""
+        self._reference = pd.DataFrame(columns=["trace_time", "intensity"])
+        """The evaluations of the curve, from a run that replayed it"""
+        self._own: Optional["ExperimentResults"] = None
+        """For a view of with_curve, the results with each run's own curve"""
         self.warnings: List[str] = [f"not evaluated: {reason}" for reason in experiment.skipped]
         """What limits the results: skipped runs, missing data, a time factor, a single run per variant"""
         if experiment.time_factor != 1:
@@ -409,7 +418,10 @@ class ExperimentResults:
         return self._with_keys(pd.read_sql(query, self.engine), start_column=None)
 
     def intensity(self) -> pd.DataFrame:
-        """The carbon intensity the treatments of every run recorded: keys, t, timestamp, intensity in gCO2eq/kWh"""
+        """
+        The carbon intensity every run's carbon is weighed with: keys, t, timestamp, intensity in gCO2eq/kWh. What its
+        treatments recorded, or with with_curve the intensity of that curve at the run's trace times
+        """
         frames = []
         for run in self.experiment.runs:
             records = self._intensity(run.id)
@@ -419,8 +431,75 @@ class ExperimentResults:
 
     def _intensity(self, run_id: int) -> pd.DataFrame:
         if run_id not in self._cache.intensity:
-            self._cache.intensity[run_id] = intensity_records(self.engine, run_id)
+            if self.curve is None:
+                self._cache.intensity[run_id] = intensity_records(self.engine, run_id)
+            else:
+                own = self._carbon_records()
+                self._cache.intensity[run_id] = weighed_with(_of_run(own, run_id), self._reference)
         return self._cache.intensity[run_id]
+
+    def _carbon_records(self) -> pd.DataFrame:
+        return self._cached(("carbon_records",), lambda: carbon_records(self.engine, self._run_ids()))
+
+    # --- the replayed curve ------------------------------------------------------------------------------------------
+
+    def replayed(self) -> pd.DataFrame:
+        """
+        The curve every run replayed: keys, curve, its label, such as the day 2025-04-04, and follows, whether its
+        treatments followed the bands of the curve. Empty for an experiment without experiment.carbon
+        """
+        return self._cached(("replayed",), self._replayed)
+
+    def _replayed(self) -> pd.DataFrame:
+        spec = self.spec
+        records = self._carbon_records()
+        applied = set(records.loc[records["applied"], "run"])
+        recorded = set(records["run"])
+        rows = []
+        for run in self.experiment.runs:
+            curve = replayed(spec, run.factors)
+            if curve is None or run.id not in recorded:
+                continue
+            rows.append({**self._keys(run), "curve": curve["curve"], "follows": curve["follow"] and run.id in applied})
+        return pd.DataFrame(rows, columns=self.keys + ["curve", "follows"])
+
+    @property
+    def curves(self) -> List[str]:
+        """The curves the runs replayed, in the order they ran first"""
+        return list(dict.fromkeys(self.replayed()["curve"]))
+
+    def with_curve(self, curve: Optional[str]) -> "ExperimentResults":
+        """
+        The results with every run's carbon weighed with one replayed curve, such as one day: the trade-off of that day
+
+        A run whose treatments did not follow the bands is weighed with the intensity the curve has at the run's own
+        trace times. A run that followed the bands of another curve acted on that one, so it is left out. None gives
+        each run its own curve, as load does
+        """
+        if curve is None:
+            return self if self._own is None else self._own
+        if self._own is not None:
+            return self._own.with_curve(curve)
+        replayed_runs = self.replayed()
+        if curve not in self.curves:
+            known = ", ".join(self.curves) or "none, the experiment has no experiment.carbon"
+            raise EvaluationError(f"no run replayed the curve {curve}, the curves are: {known}")
+        mine = replayed_runs[replayed_runs["curve"] == curve]
+        other = replayed_runs[(replayed_runs["curve"] != curve) & replayed_runs["follows"]]
+        records = self._carbon_records()
+        reference = records[records["run"] == mine["run"].iloc[0]][["trace_time", "intensity"]]
+        runs = [run for run in self.experiment.runs if run.id not in set(other["run"])]
+        view = ExperimentResults(self.engine, dataclasses.replace(self.experiment, runs=runs), self.slos, self.config)
+        view.curve = curve
+        view._own = self
+        view._reference = reference.reset_index(drop=True)
+        weighed = len(runs) - int(mine["follows"].sum())
+        view.warnings.append(
+            f"carbon weighed with the curve of {curve}: {weighed} runs that did not follow it by the curve's intensity "
+            f"at their trace times"
+            + (f", {len(other)} runs that followed another curve left out" if len(other) else "")
+        )
+        return view
 
     # --- SLOs --------------------------------------------------------------------------------------------------------
 

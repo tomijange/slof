@@ -18,10 +18,12 @@ from slof.cli import main
 from slof.evaluation import EvaluationError, load
 from slof.evaluation.config import Cost, EvaluationConfig
 from slof.evaluation.costs import aggregate
+from slof.evaluation.curves import label, replayed, resolve, weighed_with
 from slof.evaluation.indicators import SliData, counter_steps
 from slof.evaluation.objectives import attainment_ratio
 from slof.evaluation.optimize import optimize_target, optimize_value, pareto, pareto_front, round_away_from_tight
 from slof.models import (
+    CarbonRecord,
     Experiment,
     MetricSample,
     Response,
@@ -463,6 +465,148 @@ class EvaluateTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             main(["evaluate", "--db", self.path, "--out", os.path.join(self.folder, "report"), "--no-figures"])
         self.assertIn("has no SLOs stored", str(raised.exception.code))
+
+
+CURVE_SPEC = """
+matrix:
+  setup:
+    static: { day: "2025-04-04T00:00:00Z" }
+    follow-a: { day: "2025-04-04T00:00:00Z" }
+    follow-b: { day: "2025-03-21T00:00:00Z" }
+experiment:
+  carbon:
+    intensity:
+      file: day.csv
+      start: ${{ setup.day }}
+      length: 24h
+    replay_over: 300s
+    bands: [300]
+  evaluation:
+    costs:
+      - { name: carbon, query: sum(joules), aggregate: carbon, unit: g }
+"""
+
+
+class CurveTest(unittest.TestCase):
+    """A static run and two that follow the bands, of two replayed days, each using 1000 J a step"""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "oxn.sqlite")
+        engine = connect(self.path)
+        # day a is 100 then 200 gCO2eq/kWh, day b 400 then 600, each half of the window
+        days = {"static": (100.0, 200.0), "follow-a": (100.0, 200.0), "follow-b": (400.0, 600.0)}
+        with Session(engine) as session, session.begin():
+            experiment = Experiment(
+                spec_path="/spec.yml", spec_yaml=CURVE_SPEC, runs_per_variant=1, only=[], time_factor=1.0, started_at=0
+            )
+            session.add(experiment)
+            session.flush()
+            for number, (setup, (first, second)) in enumerate(days.items(), start=1):
+                # each run starts at another real time, the trace times are the same
+                shift = 10000.0 * number
+                run = Run(
+                    experiment_id=experiment.id,
+                    number=number,
+                    repetition=1,
+                    variant=f"setup={setup}",
+                    factors={"setup": setup},
+                    status=RunStatus.COMPLETED,
+                    started_at=0,
+                    load_start=shift + START - 60,
+                    load_end=shift + END + 60,
+                )
+                session.add(run)
+                session.flush()
+                session.add(
+                    Treatment(
+                        run_id=run.id,
+                        name="observe",
+                        action="empty",
+                        stage="load",
+                        params={},
+                        started_at=shift + START,
+                        ended_at=shift + END,
+                    )
+                )
+                follows = setup != "static"
+                for offset, intensity in ((0.0, first), (150.0, second)):
+                    session.add(
+                        CarbonRecord(
+                            run_id=run.id,
+                            timestamp=shift + START + offset,
+                            trace_time=offset * 288,
+                            intensity=intensity,
+                            wanted_band=0,
+                            band=0,
+                            change=offset == 0,
+                            applied_at=shift + START + offset if follows else None,
+                        )
+                    )
+                session.add(
+                    Response(
+                        run_id=run.id,
+                        name="cost:carbon",
+                        type=ResponseType.METRIC,
+                        observed_from=shift + START - STEP,
+                        observed_to=shift + END,
+                        rows=12,
+                    )
+                )
+                session.flush()
+                session.add_all(
+                    MetricSample(run_id=run.id, response_name="cost:carbon", timestamp=shift + t, value=v, labels={})
+                    for t, v in counter(1000)
+                )
+        engine.dispose()
+
+    def carbon(self, exp) -> Dict[str, float]:
+        return exp.costs().set_index("setup")["carbon"].to_dict()
+
+    def test_placeholders_resolve_from_the_factors_of_a_run(self):
+        matrix = {"setup": {"a": {"day": "2025-04-04T00:00:00Z"}}, "day": ["x", "y"]}
+        self.assertEqual("2025-04-04T00:00:00Z", resolve("${{ setup.day }}", matrix, {"setup": "a"}))
+        self.assertEqual("on y", resolve("on ${{ day }}", matrix, {"day": "y"}))
+        self.assertEqual(3, resolve(3, matrix, {}))
+        with self.assertRaises(KeyError):
+            resolve("${{ setup.missing }}", matrix, {"setup": "a"})
+        self.assertEqual("2025-04-04", label("2025-04-04T00:00:00Z"))
+        self.assertEqual("2025-04-04T06:00:00Z", label("2025-04-04T06:00:00Z"))
+        spec = yaml.safe_load(CURVE_SPEC)
+        self.assertEqual({"curve": "2025-03-21", "follow": True}, replayed(spec, {"setup": "follow-b"}))
+        spec["experiment"]["carbon"]["mode"] = "fixed"
+        self.assertEqual({"curve": "2025-04-04", "follow": False}, replayed(spec, {"setup": "static"}))
+        self.assertIsNone(replayed({"experiment": {}}, {}))
+
+    def test_another_curve_is_read_at_the_same_trace_times(self):
+        own = pd.DataFrame({"timestamp": [5.0, 6.0, 7.0], "trace_time": [0.0, 100.0, 200.0], "intensity": [1.0] * 3})
+        reference = pd.DataFrame({"trace_time": [0.0, 150.0], "intensity": [400.0, 600.0]})
+        self.assertEqual([400.0, 400.0, 600.0], weighed_with(own, reference)["intensity"].tolist())
+
+    def test_runs_name_the_curve_they_replayed_and_whether_they_followed_it(self):
+        exp = load(self.path)
+        self.assertEqual(["2025-04-04", "2025-03-21"], exp.curves)
+        self.assertEqual(
+            {"static": False, "follow-a": True, "follow-b": True},
+            exp.replayed().set_index("setup")["follows"].to_dict(),
+        )
+
+    def test_with_curve_weighs_static_runs_with_another_day_and_leaves_out_followers_of_others(self):
+        exp = load(self.path)
+        # 10 steps of 1000 J, 5 at each intensity: 5000 J at 100 and 200 is 0.4167 g, at 400 and 600 1.3889 g
+        own = self.carbon(exp)
+        self.assertAlmostEqual(5000 * 300 / 3.6e6, own["static"])
+        self.assertAlmostEqual(5000 * 1000 / 3.6e6, own["follow-b"])
+        day_b = exp.with_curve("2025-03-21")
+        self.assertEqual(["setup=static", "setup=follow-b"], day_b.variants)
+        self.assertAlmostEqual(5000 * 1000 / 3.6e6, self.carbon(day_b)["static"])
+        self.assertTrue(any("left out" in warning for warning in day_b.warnings))
+        self.assertEqual({400.0, 600.0}, set(day_b.intensity()["intensity"]))
+        self.assertEqual(["setup=static", "setup=follow-a"], day_b.with_curve("2025-04-04").variants)
+        self.assertIs(exp, day_b.with_curve(None))
+        with self.assertRaises(EvaluationError):
+            exp.with_curve("2025-01-01")
 
 
 if __name__ == "__main__":
