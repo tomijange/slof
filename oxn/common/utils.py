@@ -5,8 +5,10 @@ Connection: Utility functions are used across different modules for common tasks
 
 """
 
+import copy
 import re
 from datetime import datetime, timezone
+from typing import Any
 
 SECONDS_MAP = {
     "us": 1 / 10**6,
@@ -79,3 +81,19 @@ def humanize_utc_timestamp(timestamp):
     """Return a human-readable version of a timestamp"""
     # naive like utcfromtimestamp, which Python 3.12 deprecates
     return datetime.fromtimestamp(timestamp, timezone.utc).replace(tzinfo=None)
+
+
+def merge_patch(target: Any, patch: Any) -> Any:
+    """
+    target with patch applied as a JSON merge patch, RFC 7386: mappings merge key by key, a null removes a key, and
+    anything else, lists included, replaces what was there. Neither argument is changed
+    """
+    if not isinstance(patch, dict):
+        return copy.deepcopy(patch)
+    result = copy.deepcopy(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = merge_patch(result.get(key), value)
+    return result

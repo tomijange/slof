@@ -110,6 +110,7 @@ class Run(Base):
     responses: Mapped[List["Response"]] = relationship(back_populates="run")
     loadgen_stats: Mapped[List["LoadgenStat"]] = relationship(back_populates="run")
     logs: Mapped[List["Log"]] = relationship(back_populates="run")
+    carbon_records: Mapped[List["CarbonRecord"]] = relationship(back_populates="run", order_by="CarbonRecord.timestamp")
 
 
 class Treatment(Base):
@@ -255,3 +256,32 @@ class Log(Base):
     """The last lines of the log, as many as the spec keeps, each starting with an RFC 3339 timestamp"""
 
     run: Mapped[Run] = relationship(back_populates="logs")
+
+
+class CarbonRecord(Base):
+    """
+    One evaluation of the bands of experiment.carbon during a run: the intensity the run replayed, and the band
+
+    Stored for every run of a spec with a carbon section, static ones in mode fixed included, so the evaluation weighs
+    the energy of every run with the same curve.
+    """
+
+    __tablename__ = "carbon_record"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("run.id"), index=True)
+    timestamp: Mapped[float]
+    trace_time: Mapped[float]
+    """Seconds into the replayed window of the trace"""
+    intensity: Mapped[float]
+    """gCO2eq/kWh at trace_time"""
+    wanted_band: Mapped[int]
+    """The band that holds the intensity"""
+    band: Mapped[int]
+    """The band in place: wanted_band, unless min_hold kept the one before or the mode is fixed"""
+    change: Mapped[bool]
+    """True if the band changed here, the first evaluation included"""
+    applied_at: Mapped[Optional[float]]
+    """When the treatments with bands had the band of a change, empty otherwise"""
+
+    run: Mapped[Run] = relationship(back_populates="carbon_records")

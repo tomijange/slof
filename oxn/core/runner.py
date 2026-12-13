@@ -6,12 +6,16 @@ Connection: Core component that uses treatments and observer to perform an exper
 Experiment runner"""
 
 import logging
+import math
 import time
 from typing import Callable, Dict, List, Optional, Tuple
+
+import pandas as pd
 
 from oxn.common.errors import OxnException
 from oxn.common.utils import utc_timestamp
 from oxn.core.matrix import Variant
+from oxn.models.carbon import clock
 from oxn.models.experiment_spec import ExperimentSpec, TreatmentDescription, TreatmentStage
 from oxn.models.orchestrator import Orchestrator
 from oxn.models.treatment import Treatment
@@ -66,6 +70,14 @@ class ExperimentRunner:
         """The treatments the spec can use, including user-supplied ones"""
         self.observer = Observer(orchestrator=self.orchestrator, config=self.config)
         """Observer for response variables"""
+        self.carbon = config.experiment.carbon
+        """The carbon curve of the spec, None without one"""
+        self.carbon_evaluations = self.carbon.evaluations() if self.carbon is not None else []
+        """Every evaluation of the bands during the replay, planned from the spec"""
+        self.carbon_start: Optional[float] = None
+        """When the replay started as UTC unix timestamp: with the treatments with bands, or with the load stage"""
+        self.carbon_applied: Dict[float, float] = {}
+        """When the treatments with bands had the band of the evaluation at an offset, for every change"""
         self._build_treatments()
         """Populate the treatment dict from the config"""
 
@@ -144,7 +156,19 @@ class ExperimentRunner:
         logger.info(f"Sleeping for {ttw_left} seconds")
         time.sleep(ttw_left)
         logger.info("Running load treatments")
+        followers: Optional[List[Tuple[Treatment, TreatmentDescription]]] = [
+            (treatment, description) for treatment, description in self._stage("load") if description.bands is not None
+        ]
+        if self.carbon is not None and not followers:
+            # nothing follows the curve, it is only recorded, for the carbon of the run
+            self.carbon_start = utc_timestamp()
         for treatment, description in self._stage("load"):
+            if description.bands is not None:
+                # the first treatment with bands runs all of them, for the whole replay
+                if followers:
+                    self._follow_carbon(followers, on_change)
+                    followers = None
+                continue
             if description.wait_seconds:
                 logger.info(f"Waiting {description.wait} before treatment {treatment.name}")
                 time.sleep(description.wait_seconds)
@@ -162,6 +186,78 @@ class ExperimentRunner:
             if treatment.start is not None and treatment.end is not None:
                 logger.info(f"Treatment {treatment.name} took {treatment.end - treatment.start:.1f}s")
         logger.info("Ran load treatments")
+
+    def _follow_carbon(
+        self, followers: List[Tuple[Treatment, TreatmentDescription]], on_change: Optional[Callable[[], None]]
+    ) -> None:
+        """
+        Replay the carbon curve with the treatments that follow it
+
+        Injects every one of them with the params of the first band, gives them the params of each new band when it
+        changes, and cleans them, the last one first, when the replay ends.
+        """
+        assert self.carbon is not None
+        first = self.carbon_evaluations[0]
+        names = ", ".join(treatment.name for treatment, _ in followers)
+        logger.info(
+            f"Replaying the carbon curve over {self.carbon.replay_over} with {names}, {self.carbon.mode} mode, "
+            f"{first.intensity:.0f} gCO2/kWh at {clock(first.trace_time)}, band {first.band}: "
+            f"{self.carbon.describe_band(first.band)}"
+        )
+        self.carbon_start = utc_timestamp()
+        started = time.monotonic()
+        for treatment, description in followers:
+            treatment.params = description.params_in_band(first.band)
+            self._inject(treatment, on_change)
+        self.carbon_applied[first.offset] = utc_timestamp()
+        for evaluation in self.carbon_evaluations[1:]:
+            if not evaluation.change:
+                continue
+            delay = started + evaluation.offset - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            elif delay < -1:
+                logger.warning(f"Band change at {evaluation.offset:.0f}s starts {-delay:.0f}s late")
+            logger.info(
+                f"Carbon at {evaluation.offset:.0f}s: {evaluation.intensity:.0f} gCO2/kWh at "
+                f"{clock(evaluation.trace_time)} of the trace, band {evaluation.band}: "
+                f"{self.carbon.describe_band(evaluation.band)}"
+            )
+            for treatment, description in followers:
+                treatment.change_params(description.params_in_band(evaluation.band))
+            self.carbon_applied[evaluation.offset] = utc_timestamp()
+            if on_change is not None:
+                on_change()
+        time.sleep(max(0.0, started + self.carbon.replay_seconds - time.monotonic()))
+        for treatment, _ in reversed(followers):
+            self._clean(treatment, on_change)
+
+    def carbon_records(self) -> Optional[pd.DataFrame]:
+        """
+        Every evaluation of the bands until the end of the load treatments, None without a carbon curve or replay
+
+        timestamp, trace_time, intensity, wanted_band, band, change, and applied_at: when the treatments with bands
+        had the band of a change, NaN for evaluations that changed nothing or if no treatment follows the curve.
+        """
+        if self.carbon_start is None:
+            return None
+        rows = []
+        for evaluation in self.carbon_evaluations:
+            timestamp = self.carbon_start + evaluation.offset
+            if self.experiment_end is not None and timestamp > self.experiment_end:
+                break
+            rows.append(
+                {
+                    "timestamp": timestamp,
+                    "trace_time": evaluation.trace_time,
+                    "intensity": evaluation.intensity,
+                    "wanted_band": evaluation.wanted,
+                    "band": evaluation.band,
+                    "change": evaluation.change,
+                    "applied_at": self.carbon_applied.get(evaluation.offset, math.nan),
+                }
+            )
+        return pd.DataFrame(rows)
 
     def _apply_steps(self, treatment: Treatment, injected: float, on_change: Optional[Callable[[], None]]) -> None:
         """Apply the steps of a treatment at their offsets after injected, a time.monotonic() value"""

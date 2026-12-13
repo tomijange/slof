@@ -19,6 +19,7 @@ from oxn.models.workload import ContainerLog
 from oxn.observability.responses import MetricResponseVariable, TraceResponseVariable
 from oxn.storage import Database
 from slof import connect
+from slof.evaluation.data import intensity_records
 from slof.models import Experiment, LoadgenStat, MetricSample, ResponseType, Run, RunStatus, Span
 
 
@@ -170,6 +171,36 @@ class DatabaseTest(unittest.TestCase):
             (stat.method, stat.name, stat.requests, stat.failures, stat.avg_response_time, stat.median_response_time),
             ("GET", "/", 10, 1, 12.5, None),
         )
+
+    def test_carbon_records_and_the_intensity_they_replayed(self):
+        records = pd.DataFrame(
+            {
+                "timestamp": [10.0, 70.0],
+                "trace_time": [0.0, 3600.0],
+                "intensity": [320.0, 180.0],
+                "wanted_band": [np.int64(2), np.int64(1)],
+                "band": [np.int64(2), np.int64(1)],
+                "change": [np.True_, np.True_],
+                "applied_at": [11.0, math.nan],
+            }
+        )
+        self.assertEqual(self.database.write_carbon_records(self.run_id, records), 2)
+        rows = self.run_row().carbon_records
+        self.assertEqual([(r.band, r.change, r.applied_at) for r in rows], [(2, True, 11.0), (1, True, None)])
+        intensity = intensity_records(self.database.engine, self.run_id)
+        self.assertEqual(intensity.values.tolist(), [[10.0, 320.0], [70.0, 180.0]])
+
+    def test_runs_from_before_the_carbon_section_read_the_intensity_of_their_treatment(self):
+        self.database.write_treatments(
+            self.run_id,
+            [{"name": "carbon", "action": "carbon_autoscale", "stage": "load", "params": {}, "started_at": 1.0}],
+        )
+        records = pd.DataFrame(
+            {"timestamp": [5.0, 5.0, 1.0], "target": ["a", "b", "a"], "intensity": [180.0, 180.0, 320.0]}
+        )
+        self.database.write_treatment_records(self.run_id, "carbon", records)
+        intensity = intensity_records(self.database.engine, self.run_id)
+        self.assertEqual(intensity.values.tolist(), [[1.0, 320.0], [5.0, 180.0]])
 
     def test_container_logs_of_completed_and_failed_runs(self):
         failed = self.database.start_run(self.experiment, number=2, repetition=1, variant="a=2", factors={"a": 2})

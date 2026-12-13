@@ -6,8 +6,9 @@ Connection: Applied by validation.load_variants to every variant after it is par
     the faster spec.
 
 Times of the SUE stay as written, such as a network delay or a metrics export interval, and so do the trace times of
-carbon_autoscale: replayed over a shorter time, the trace runs faster. The scale-down stabilization of its autoscalers
-in mode hpa is divided by the factor. Deployment and orchestration timeouts stay too.
+experiment.carbon: replayed over a shorter time, the trace runs faster. The params of every band are sped up like
+the params of their treatment, so the scale-down stabilization of carbon_autoscale in mode hpa is divided by the
+factor in every band. Deployment and orchestration timeouts stay too.
 """
 
 from typing import Optional
@@ -26,6 +27,7 @@ def _speed_up_treatment(description: TreatmentDescription, factor: float) -> Tre
             "wait": _scale_optional(description.wait, factor),
             "duration": _scale_optional(description.duration, factor),
             "params": description.params.sped_up(factor),
+            "bands": None if description.bands is None else [band.sped_up(factor) for band in description.bands],
         }
     )
 
@@ -49,7 +51,12 @@ def speed_up(spec: ExperimentSpec, factor: float) -> ExperimentSpec:
     return spec.model_copy(
         update={
             "experiment": experiment.model_copy(
-                update={"responses": responses, "treatments": treatments, "loadgen": loadgen}
+                update={
+                    "responses": responses,
+                    "treatments": treatments,
+                    "loadgen": loadgen,
+                    "carbon": None if experiment.carbon is None else experiment.carbon.sped_up(factor),
+                }
             )
         }
     )

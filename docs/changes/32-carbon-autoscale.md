@@ -16,6 +16,8 @@ GOXN has no notion of carbon intensity, and a treatment changes the SUE once on 
 
 ## The treatment
 
+> **Note:** Since [change 44](44-carbon-curve.md), the curve, `replay_over`, `evaluate_every`, `min_hold` and the band bounds are in `experiment.carbon`. `carbon_autoscale` takes one state as params, with `targets` as a mapping and `settings`, and follows the curve with `bands`. It has no steps, and its records no longer hold the intensity.
+
 **Now documented in:** [Experiments](../experiments.md#carbon-aware-scaling)
 
 `CarbonAutoscaleTreatment` in `oxn/treatments/workload/carbon_autoscale.py` has the action `carbon_autoscale`:
@@ -107,11 +109,11 @@ Since [change 34](34-sqlite-results.md), records go to the `treatment_record` ta
 | Limitation | Status |
 |---|---|
 | Open loop only. A mode where the curve sets the bounds of a Horizontal Pod Autoscaler, which reacts to load, would be closer to real carbon-aware scalers but not deterministic. | Resolved by [change 37](37-carbon-hpa.md): mode `hpa` |
-| A treatment with steps holds the load stage until its last step, so a fault cannot run on top of the replay. | Open |
+| A treatment with steps holds the load stage until its last step, so a fault cannot run on top of the replay. | Open, the replay of [change 44](44-carbon-curve.md#the-replay) holds it the same way |
 | A band sets absolute values, the same for every target unless overridden. Factors of each target's own size are not supported. | By design, the demo's services have no CPU limits to scale |
 | Replayed faster than real time, the emissions compare policies. They are not the emissions of a real day. | By design |
 | `oxn` ships no intensity data. A spec names a file of its own or inline points. | By design |
 | A resource change replaces the pods. Kubernetes can resize running pods in place, which the treatment does not use. | Resolved by [change 38](38-in-place-resize.md) |
 | A step that takes longer than the time to the next step makes that step start late. It is logged and visible in `applied_at`. | Open |
 | Scaling down pods does not switch nodes off, so idle node power stays in the energy of the cluster. | By design |
-| `oxn plan` does not list the planned steps. | Open |
+| `oxn plan` does not list the planned steps. | Open, now the band changes of [change 44](44-carbon-curve.md) |

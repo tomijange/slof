@@ -32,6 +32,8 @@ experiments/test.yml: no matrix, 1 run, 36s of load plus deployment and teardown
 
 ## Treatment params
 
+> **Note:** Since [change 44](44-carbon-curve.md), the replay times are in `experiment.carbon`, which `--time-factor` speeds up, and the params of every band are sped up like `params`.
+
 **Now documented in:** [Experiments](../experiments.md#steps-and-records-of-own-treatments)
 
 `TreatmentParams` gets `sped_up(factor)`, which returns the params for a faster run. By default the params stay as they are, because most times in params belong to the SUE. `CarbonAutoscaleParams` divides `replay_over`, `evaluate_every` and `min_hold`, so the same window of the trace is replayed faster and the bands change at the same points of the trace.

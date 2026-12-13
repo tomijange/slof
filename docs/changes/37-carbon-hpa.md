@@ -16,7 +16,11 @@ Mode `hpa` follows the operator's model without its dependencies. SLOF creates a
 
 ## Mode hpa
 
+> **Note:** Since [change 44](44-carbon-curve.md), `max_replicas` goes in `settings` or a target, and each band of the treatment patches it.
+
 **Now documented in:** [Experiments: Carbon-aware scaling](../experiments.md#carbon-aware-scaling)
+
+> **Note:** [Change 41](41-hpa-pinned-limits.md) allows `limits` in a band whose `max_replicas` equals the target's `min_replicas`, and a step resizes the running pods for them. `requests` and `replicas` are still rejected.
 
 `CarbonAutoscaleParams` has two new params:
 

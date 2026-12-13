@@ -6,10 +6,11 @@ Connection: Each treatment module defines a params model on top of these and nam
     section of every treatment with it while parsing, see oxn.treatments.registry.TreatmentRegistry.
 """
 
+import os
 import re
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo
 
 from oxn.common.utils import time_string_format_regex, validate_time_string
 from oxn.models.workload import WorkloadSelector
@@ -59,6 +60,18 @@ PrometheusDuration = Annotated[
     Field(json_schema_extra={"pattern": f"^(0|{PROMETHEUS_DURATION_REGEX})$", "examples": ["15s", "1m"]}),
 ]
 """A duration passed on to the Prometheus configuration"""
+
+
+SPEC_DIR_CONTEXT_KEY = "spec_dir"
+"""Key of the folder of the spec file in the validation context, which relative paths in the spec are resolved against"""
+
+
+def resolve_spec_path(path: str, info: ValidationInfo) -> str:
+    """A relative path joined with the folder of the spec file, if the context names it. Absolute paths stay as they are"""
+    spec_dir = (info.context or {}).get(SPEC_DIR_CONTEXT_KEY)
+    if spec_dir is None or os.path.isabs(path):
+        return path
+    return os.path.normpath(os.path.join(spec_dir, path))
 
 
 class TreatmentParams(BaseModel):

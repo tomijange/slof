@@ -45,8 +45,10 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 38-in-place-resize
 39-setup-treatments-outlast-the-load
 40-evaluation-api
+41-hpa-pinned-limits
 42-container-logs
 43-slof-ui
+44-carbon-curve
 ```
 
 ## In order
@@ -93,8 +95,10 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 38 | [In-place resize in carbon-aware scaling](38-in-place-resize.md) | `carbon_autoscale` changes requests and limits in the running pods through their resize subresource, so no pod restarts, instead of in the pod template, which rolled out new pods. `set_resources` leaves a container alone if it has the same quantities |
 | 39 | [Setup treatments outlast the load](39-setup-treatments-outlast-the-load.md) | Setup treatments stay in place until Locust has stopped, so reverting a variant's image no longer fails requests at the end of the load. Load treatments are still cleaned under load |
 | 40 | [Evaluation API and figures](40-evaluation-api.md) | `slof.load` gives the results of an experiment as pandas frames keyed by run, variant, repetition and factors: measured data, SLIs over time, attainment, costs, the trade-off per variant and refined objectives. `slof.plot` draws timelines, trade-offs and attainment curves, and `slof evaluate` writes them with the report. Replaces `slof.evaluation.evaluate` |
+| 41 | [Limits in pinned bands of mode hpa](41-hpa-pinned-limits.md) | `carbon_autoscale` in mode `hpa` accepts `limits` in a band whose `max_replicas` equals the target's `min_replicas` and resizes the running pods in place, so both modes can run below the fewest replicas with the static resources |
 | 42 | [Container logs](42-container-logs.md) | `logs` in the spec stores the container logs of chosen pods with every run, completed or failed, including the log before a restart. `slof.logs` reads them |
 | 43 | [slof ui](43-slof-ui.md) | `slof ui --db FILE` serves a local Dash app on the results: runs, timelines of variants side by side with objectives and treatment bands, attainment against a cost with the Pareto front linked to the timelines, refined SLOs to download, and container logs. Needs the `ui` extra |
+| 44 | [Carbon curve of the spec](44-carbon-curve.md) | `experiment.carbon` replays a carbon intensity curve and sorts it into bands, in mode `follow` or `fixed`. Treatments follow it with `bands`, one merge patch of their params per band. Every evaluation is stored in `carbon_record`. `carbon_autoscale` takes one state as params |
 
 ## GOXN and now
 
@@ -113,7 +117,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Resources of the SUE | The requests and limits the charts set | `deployment_resources` changes the CPU and memory requests and limits of a container | [30](30-deployment-resources-treatment.md#the-treatment) | [Experiments](../experiments.md#parameters) |
 | Run order on Kubernetes | Compile-time treatments, then deploy | Deploy, then setup treatments | [3](03-deployment-section.md#changed-run-order-on-kubernetes), [31](31-treatment-stages.md#the-runner-owns-the-timing) | [Architecture](../architecture.md#one-experiment-run) |
 | Treatment timing | Fixed by the class with `is_runtime()`. Runtime treatments one after another, each sleeping for its `duration` param | `stage`, `wait` and `duration` per spec entry, applied by the runner. Any treatment in either stage, sequences and stacked treatments, cleaned last one first, setup treatments after the load stopped | [31](31-treatment-stages.md#stage-wait-and-duration), [39](39-setup-treatments-outlast-the-load.md#cleaning-by-stage) | [Experiments](../experiments.md#when-treatments-run) |
-| Carbon-aware scaling | Not possible | `carbon_autoscale` replays a fixed intensity curve and scales the services of the application by shared bands with overrides, with its records in the database: open loop in mode `replicas`, with resources resized in place, or as the `max_replicas` of a HorizontalPodAutoscaler per service in mode `hpa` | [32](32-carbon-autoscale.md#the-treatment), [37](37-carbon-hpa.md#mode-hpa), [38](38-in-place-resize.md#resizing-in-place) | [Experiments](../experiments.md#carbon-aware-scaling) |
+| Carbon-aware scaling | Not possible | `experiment.carbon` replays a fixed intensity curve in bands, which any treatment with `bands` follows, also held fixed for static variants. `carbon_autoscale` scales the services of the application per band, with its records in the database: open loop in mode `replicas`, with resources resized in place, or as the `max_replicas` of a HorizontalPodAutoscaler per service in mode `hpa`, with limits in bands that pin it | [32](32-carbon-autoscale.md#the-treatment), [37](37-carbon-hpa.md#mode-hpa), [38](38-in-place-resize.md#resizing-in-place), [41](41-hpa-pinned-limits.md#pinned-bands), [44](44-carbon-curve.md#the-carbon-section) | [Experiments](../experiments.md#carbon-curve-and-bands) |
 | Cluster access | Direct HTTP to pod and cluster IPs, `oxn` inside the cluster network | Kubernetes API server proxy | [4](04-api-server-proxy.md#the-cluster-proxy) | [Deployments](../deployments.md#reaching-the-cluster-network) |
 | Cluster setup | `setup/*.sh` and README commands | `oxn setup`, no `setup/` folder | [5](05-oxn-setup.md#the-command), [14](14-remove-setup-scripts.md#setup-scripts) | [Getting started](../getting-started.md#prepare-the-cluster) |
 | Treatments | Kubernetes and Docker-only treatments, `is_runtime()` per class, `treatment_keys`, Kubernetes objects in every Kubernetes treatment | No Docker-only treatments, one `Treatment` base class, packages by what a treatment changes, `TreatmentRegistry`. All but two use only the `Orchestrator` interface | [12](12-remove-docker-compose.md#treatments), [16](16-refactorings.md#treatment-modules), [19](19-treatment-params.md#treatment-registry), [20](20-orchestrator-interface.md#treatments), [31](31-treatment-stages.md#packages-by-what-a-treatment-changes) | [Experiments](../experiments.md#treatments) |
@@ -159,13 +163,15 @@ What the changes so far leave open:
 | `oxn` does not notice Locust pods that fail to start, the pods have no resource requests or limits, and the Locust version of an image of the spec is not checked. | [29](29-locust-image.md#known-limitations) |
 | `deployment_resources` only sets CPU and memory of one container, and requests no node has room for are only noticed when the rollout times out. | [30](30-deployment-resources-treatment.md#known-limitations) |
 | Timed load treatments cannot overlap, the rollout timeout of `scale_deployment` is fixed, `kubernetes_kill` does not wait for replaced pods, and an old spec without `stage: setup` runs its former compile-time treatments during the load. | [31](31-treatment-stages.md#known-limitations) |
-| `carbon_autoscale` sets absolute values, holds the load stage until its last step, and `oxn plan` does not list its steps. | [32](32-carbon-autoscale.md#known-limitations) |
+| `carbon_autoscale` sets absolute values, the replay holds the load stage until it ends, and `oxn plan` does not list the band changes. | [32](32-carbon-autoscale.md#known-limitations), [44](44-carbon-curve.md#known-limitations) |
 | Mode `hpa` of `carbon_autoscale` needs metrics-server without checking for it, scales by CPU only, and does not record the replicas the autoscaler ran. | [37](37-carbon-hpa.md#known-limitations) |
 | Resized pods drift from their pod template: a pod replaced during the replay starts with the template's resources, and a resize cannot change the QoS class. | [38](38-in-place-resize.md#known-limitations) |
+| A pod replaced in a pinned band of mode `hpa` starts with the template's resources until the next step. | [41](41-hpa-pinned-limits.md#known-limitations) |
 | `--time-factor` does not speed up the SUE and keeps the `step` of responses. | [33](33-time-factor.md#known-limitations) |
 | There are no migrations of the database, a killed run stays `running`, and a failed run has no treatment rows. | [34](34-sqlite-results.md#known-limitations) |
-| Composite SLOs and other metric sources are rejected, refined objectives use the lowest attainment instead of a confidence interval, and carbon cannot weigh a static variant with the curve of a treated one. | [36](36-slo-evaluation.md#known-limitations) |
+| Composite SLOs and other metric sources are rejected, and refined objectives use the lowest attainment instead of a confidence interval. | [36](36-slo-evaluation.md#known-limitations) |
 | `t` stays on the timeline of a sped-up run, and saving large figures is slow. | [40](40-evaluation-api.md#known-limitations) |
+| One carbon curve per spec, and the treatments with bands change one after the other. | [44](44-carbon-curve.md#known-limitations) |
 | Logs of pods that are gone when a run ends, lines Kubernetes already rotated away, and the logs of interrupted runs are not stored. | [42](42-container-logs.md#known-limitations) |
 | `slof ui` loads an experiment once per server, computes costs per request, cannot split the trade-off by a replayed day that is only part of a level's name, and serves without a login. | [43](43-slof-ui.md#known-limitations) |
 

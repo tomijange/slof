@@ -9,7 +9,7 @@ from sqlalchemy import Engine, inspect, select
 from sqlalchemy.orm import Session
 
 from slof.evaluation.config import Window
-from slof.models import Experiment, MetricSample, Run, RunStatus, SloDocument, Treatment, TreatmentRecord
+from slof.models import CarbonRecord, Experiment, MetricSample, Run, RunStatus, SloDocument, Treatment, TreatmentRecord
 
 
 class EvaluationError(ValueError):
@@ -134,7 +134,18 @@ def samples_of_runs(engine: Engine, run_ids: List[int], response: str) -> pd.Dat
 
 
 def intensity_records(engine: Engine, run_id: int) -> pd.DataFrame:
-    """timestamp and intensity of the treatment records of a run that carry an intensity, such as carbon_autoscale's"""
+    """
+    timestamp and intensity the run replayed: its evaluations of experiment.carbon, or in experiments from before the
+    carbon section, the treatment records that carry an intensity, such as carbon_autoscale's
+    """
+    with Session(engine) as session:
+        carbon = session.execute(
+            select(CarbonRecord.timestamp, CarbonRecord.intensity)
+            .where(CarbonRecord.run_id == run_id)
+            .order_by(CarbonRecord.timestamp)
+        ).all()
+    if carbon:
+        return pd.DataFrame([{"timestamp": t, "intensity": i} for t, i in carbon], columns=["timestamp", "intensity"])
     with Session(engine) as session:
         rows = session.execute(
             select(TreatmentRecord.timestamp, TreatmentRecord.data).where(TreatmentRecord.run_id == run_id)

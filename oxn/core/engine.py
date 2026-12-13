@@ -334,6 +334,10 @@ class Engine:
                 for name, treatment in self.runner.treatments.items()
             ],
         )
+        carbon = self.runner.carbon_records()
+        if carbon is not None and not carbon.empty:
+            rows = self.database.write_carbon_records(run_id, carbon)
+            logger.info(f"Stored the {rows} evaluations of the carbon curve")
         for treatment in self.runner.treatments.values():
             records = treatment.records()
             if records is None or records.empty:

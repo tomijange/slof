@@ -17,6 +17,7 @@ from oxn.models.workload import ContainerLog
 from oxn.observability.responses import MetricResponseVariable, TraceResponseVariable
 from slof.database import connect
 from slof.models import (
+    CarbonRecord,
     Experiment,
     LoadgenStat,
     Log,
@@ -217,6 +218,24 @@ class Database:
             for entry in stats
         ]
         self._insert(LoadgenStat, rows)
+        return len(rows)
+
+    def write_carbon_records(self, run_id: int, records: pd.DataFrame) -> int:
+        """Store the evaluations of the carbon curve of a run, see ExperimentRunner.carbon_records"""
+        rows = [
+            {
+                "run_id": run_id,
+                "timestamp": float(row["timestamp"]),
+                "trace_time": float(row["trace_time"]),
+                "intensity": float(row["intensity"]),
+                "wanted_band": int(row["wanted_band"]),
+                "band": int(row["band"]),
+                "change": bool(row["change"]),
+                "applied_at": _number(row["applied_at"]),
+            }
+            for row in records.to_dict("records")
+        ]
+        self._insert(CarbonRecord, rows)
         return len(rows)
 
     def write_logs(self, run_id: int, logs: Iterable[ContainerLog]) -> int:

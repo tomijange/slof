@@ -54,6 +54,9 @@ class Treatment(abc.ABC, Generic[P]):
     """The key that selects this treatment in the action field of the experiment specification"""
     Params: ClassVar[type[TreatmentParams]] = TreatmentParams
     """The model of the params section, a subclass of TreatmentParams with the same type as P"""
+    follows_carbon: ClassVar[bool] = False
+    """Whether the treatment can follow the carbon curve of a spec, with bands next to its params. It then implements
+    apply_params, see change_params"""
 
     def __init__(self, params: P | Mapping[str, Any], name: str, orchestrator: Orchestrator):
         self.name: str = name
@@ -145,6 +148,39 @@ class Treatment(abc.ABC, Generic[P]):
         :return:
         """
         logger.info(f"Cleaning treatment {self.name}")
+
+    def change_params(self, params: P | Mapping[str, Any]) -> None:
+        """
+        Change the treatment, which is in place, to other params, and return when they are in place
+
+        The runner calls it when the band of the carbon curve changes, for a treatment with bands. clean still
+        restores what was there before inject, not the params before this call.
+        """
+        if not self.follows_carbon:
+            raise OxnException(message=f"Treatment {self.name} cannot change its params while it is in place")
+        try:
+            validated = cast(P, self.validate_params(params))
+        except pydantic.ValidationError as e:
+            raise OxnException(message=f"Invalid params for treatment {self.name}", explanation=str(e))
+        self.apply_params(validated)
+        self.params = validated
+
+    @classmethod
+    def check_bands(cls, bands: List[TreatmentParams]) -> None:
+        """
+        Check that the params of the bands fit together, raising ValueError if not, called when the spec is validated
+
+        Each band is valid alone already. A treatment overrides this to reject bands it cannot change between, such
+        as bands with other targets.
+        """
+
+    def apply_params(self, params: P) -> None:
+        """
+        Apply other params to the treatment in place, for change_params. self.params still holds the ones before
+
+        Treatments with follows_carbon override it. They read what clean restores in inject, once, and keep it.
+        """
+        raise NotImplementedError(f"{self.__class__.__name__} does not follow the carbon curve")
 
     def steps(self) -> List[TreatmentStep]:
         """

@@ -106,7 +106,16 @@ class TreatmentRegistry:
     def params_model(self, action: str) -> type[TreatmentParams]:
         return self.treatment_class(action).Params
 
+    def follows_carbon(self, action: str) -> bool:
+        """Whether the treatment of an action can take bands, see Treatment.change_params"""
+        return self.treatment_class(action).follows_carbon
+
+    def check_bands(self, action: str, bands: List[TreatmentParams]) -> None:
+        """Check that the bands of a treatment fit together, see Treatment.check_bands"""
+        self.treatment_class(action).check_bands(bands)
+
     def build(self, description: TreatmentDescription, orchestrator: Orchestrator) -> Treatment:
         """Build the treatment a spec describes"""
         treatment_class = self.treatment_class(description.action)
-        return treatment_class(params=description.params, name=description.name, orchestrator=orchestrator)
+        # a treatment with bands starts with the params of the first band; the runner gives it the right one
+        return treatment_class(params=description.params_in_band(0), name=description.name, orchestrator=orchestrator)

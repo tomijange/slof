@@ -45,100 +45,6 @@
   ],
   "additionalProperties": false,
   "$defs": {
-    "BandSettings": {
-      "additionalProperties": false,
-      "description": "What a target runs with in a band: its replicas, and the requests and limits of its container, or in mode hpa the\nmost replicas its autoscaler may set",
-      "properties": {
-        "replicas": {
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "The replicas, by default the ones before the treatment",
-              "title": "Replicas"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Replicas",
-          "description": "The replicas, by default the ones before the treatment"
-        },
-        "max_replicas": {
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "Mode hpa only: the most replicas the autoscaler of the target may set",
-              "title": "Max Replicas"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Max Replicas",
-          "description": "Mode hpa only: the most replicas the autoscaler of the target may set"
-        },
-        "requests": {
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ResourceQuantities"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "The requests. Resources left out keep their request from before the treatment"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "description": "The requests. Resources left out keep their request from before the treatment"
-        },
-        "limits": {
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ResourceQuantities"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "The limits. Resources left out keep their limit from before the treatment"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "description": "The limits. Resources left out keep their limit from before the treatment"
-        }
-      },
-      "title": "BandSettings",
-      "type": "object"
-    },
     "Capabilities": {
       "additionalProperties": false,
       "description": "Linux capabilities of a Kubernetes security context",
@@ -197,7 +103,7 @@
     },
     "CarbonAutoscaleParams": {
       "additionalProperties": false,
-      "description": "Params of carbon_autoscale",
+      "description": "Params of carbon_autoscale: what every target runs with, in one band or without bands",
       "properties": {
         "namespace": {
           "anyOf": [
@@ -230,8 +136,7 @@
         "targets": {
           "anyOf": [
             {
-              "description": "The deployments to scale, each by the value of the label",
-              "items": {
+              "additionalProperties": {
                 "anyOf": [
                   {
                     "$ref": "#/$defs/ScalingTarget"
@@ -241,124 +146,35 @@
                   }
                 ]
               },
-              "minItems": 1,
+              "description": "The deployments to scale, by the value of the label, each with what it runs with on top of settings, {} for\nsettings as they are. A band patches a single target by its label",
+              "minProperties": 1,
               "title": "Targets",
-              "type": "array"
+              "type": "object"
             },
             {
               "$ref": "#/$defs/Placeholder"
             }
           ],
           "title": "Targets",
-          "description": "The deployments to scale, each by the value of the label"
+          "description": "The deployments to scale, by the value of the label, each with what it runs with on top of settings, {} for\nsettings as they are. A band patches a single target by its label"
         },
-        "intensity": {
+        "settings": {
           "anyOf": [
             {
-              "$ref": "#/$defs/CarbonIntensityCurve",
-              "description": "The carbon intensity curve and the window of it to replay"
+              "$ref": "#/$defs/ScalingSettings",
+              "description": "What every target runs with, unless it sets its own"
             },
             {
               "$ref": "#/$defs/Placeholder"
             }
           ],
-          "description": "The carbon intensity curve and the window of it to replay"
-        },
-        "replay_over": {
-          "anyOf": [
-            {
-              "description": "The real time the window is replayed over. A window of 24h replayed over 24m runs 60 times faster",
-              "examples": [
-                "90s",
-                "1m30s"
-              ],
-              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
-              "title": "Replay Over",
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Replay Over",
-          "description": "The real time the window is replayed over. A window of 24h replayed over 24m runs 60 times faster"
-        },
-        "evaluate_every": {
-          "anyOf": [
-            {
-              "description": "The real time between two evaluations of the policy, the first one right at the injection",
-              "examples": [
-                "90s",
-                "1m30s"
-              ],
-              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
-              "title": "Evaluate Every",
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Evaluate Every",
-          "description": "The real time between two evaluations of the policy, the first one right at the injection"
-        },
-        "min_hold": {
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "examples": [
-                    "90s",
-                    "1m30s"
-                  ],
-                  "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "The real time a band stays in place at least before the next change, by default none",
-              "title": "Min Hold"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Min Hold",
-          "description": "The real time a band stays in place at least before the next change, by default none"
-        },
-        "policy": {
-          "anyOf": [
-            {
-              "description": "The bands, ordered by below. The first band whose below is above the intensity applies to every target",
-              "items": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/ScalingBand"
-                  },
-                  {
-                    "$ref": "#/$defs/Placeholder"
-                  }
-                ]
-              },
-              "minItems": 1,
-              "title": "Policy",
-              "type": "array"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Policy",
-          "description": "The bands, ordered by below. The first band whose below is above the intensity applies to every target"
+          "description": "What every target runs with, unless it sets its own"
         },
         "mode": {
           "anyOf": [
             {
               "default": "replicas",
-              "description": "replicas: the bands set replicas, requests and limits, open loop. hpa: every target gets a load-based autoscaler\nby hpa, and the bands set its max_replicas",
+              "description": "replicas: the params set replicas, requests and limits, open loop. hpa: every target gets a load-based\nautoscaler by hpa, and the params set its max_replicas, and limits where max_replicas is min_replicas",
               "enum": [
                 "replicas",
                 "hpa"
@@ -371,7 +187,7 @@
             }
           ],
           "title": "Mode",
-          "description": "replicas: the bands set replicas, requests and limits, open loop. hpa: every target gets a load-based autoscaler\nby hpa, and the bands set its max_replicas"
+          "description": "replicas: the params set replicas, requests and limits, open loop. hpa: every target gets a load-based\nautoscaler by hpa, and the params set its max_replicas, and limits where max_replicas is min_replicas"
         },
         "hpa": {
           "anyOf": [
@@ -397,11 +213,7 @@
       "required": [
         "namespace",
         "label_selector",
-        "targets",
-        "intensity",
-        "replay_over",
-        "evaluate_every",
-        "policy"
+        "targets"
       ],
       "title": "CarbonAutoscaleParams",
       "type": "object"
@@ -600,6 +412,162 @@
         }
       },
       "title": "CarbonIntensityCurve",
+      "type": "object"
+    },
+    "CarbonSchedule": {
+      "additionalProperties": false,
+      "description": "The carbon section of a spec: a carbon intensity curve, replayed over the run, and the bands it is sorted into\n\nTreatments with bands in the spec follow it: they get the params of the band in place, and new ones when the band\nchanges. The evaluation weighs the energy of the run with the replayed intensity, in either mode.",
+      "properties": {
+        "intensity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CarbonIntensityCurve",
+              "description": "The carbon intensity curve and the window of it to replay"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The carbon intensity curve and the window of it to replay"
+        },
+        "replay_over": {
+          "anyOf": [
+            {
+              "description": "The real time the window is replayed over. A window of 24h replayed over 24m runs 60 times faster",
+              "examples": [
+                "90s",
+                "1m30s"
+              ],
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Replay Over",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Replay Over",
+          "description": "The real time the window is replayed over. A window of 24h replayed over 24m runs 60 times faster"
+        },
+        "evaluate_every": {
+          "anyOf": [
+            {
+              "description": "The real time between two evaluations of the bands, the first one right when the replay starts",
+              "examples": [
+                "90s",
+                "1m30s"
+              ],
+              "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+              "title": "Evaluate Every",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Evaluate Every",
+          "description": "The real time between two evaluations of the bands, the first one right when the replay starts"
+        },
+        "min_hold": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "examples": [
+                    "90s",
+                    "1m30s"
+                  ],
+                  "pattern": "^(\\d+(us|ms|s|m|h|d))+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The real time a band stays in place at least before the next change, by default none",
+              "title": "Min Hold"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Min Hold",
+          "description": "The real time a band stays in place at least before the next change, by default none"
+        },
+        "bands": {
+          "anyOf": [
+            {
+              "description": "The upper bounds of the bands in gCO2/kWh, increasing. n bounds make n + 1 bands: band 0 holds intensities\nbelow the first bound, the last band those from the last bound on. None make one band",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "$ref": "#/$defs/Placeholder"
+                  }
+                ]
+              },
+              "title": "Bands",
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Bands",
+          "description": "The upper bounds of the bands in gCO2/kWh, increasing. n bounds make n + 1 bands: band 0 holds intensities\nbelow the first bound, the last band those from the last bound on. None make one band"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "default": "follow",
+              "description": "follow: the band follows the intensity. fixed: band holds all run, as in a static variant",
+              "enum": [
+                "follow",
+                "fixed"
+              ],
+              "title": "Mode",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Mode",
+          "description": "follow: the band follows the intensity. fixed: band holds all run, as in a static variant"
+        },
+        "band": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Mode fixed only: the index of the band that holds all run",
+              "title": "Band"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Band",
+          "description": "Mode fixed only: the index of the band that holds all run"
+        }
+      },
+      "required": [
+        "intensity",
+        "replay_over",
+        "evaluate_every"
+      ],
+      "title": "CarbonSchedule",
       "type": "object"
     },
     "ContainerLogs": {
@@ -1660,6 +1628,26 @@
           ],
           "description": "How slof evaluate weighs the runs: the window and the costs the SLOs are traded against"
         },
+        "carbon": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CarbonSchedule"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The carbon intensity curve every run replays, and its bands. Treatments with bands follow it, and the\nevaluation weighs energy with it"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The carbon intensity curve every run replays, and its bands. Treatments with bands follow it, and the\nevaluation weighs energy with it"
+        },
         "logs": {
           "anyOf": [
             {
@@ -1894,7 +1882,7 @@
     },
     "HpaSettings": {
       "additionalProperties": false,
-      "description": "The load-based autoscaler every target gets in mode hpa, a HorizontalPodAutoscaler on Kubernetes\n\nThe bands of the policy set its max_replicas, as the carbon-aware KEDA operator sets the maxReplicaCount of a\nScaledObject. Between min_replicas and the cap of the band, it scales by CPU utilization.",
+      "description": "The load-based autoscaler every target gets in mode hpa, a HorizontalPodAutoscaler on Kubernetes\n\nThe params set its max_replicas, as the carbon-aware KEDA operator sets the maxReplicaCount of a ScaledObject.\nBetween min_replicas and that cap, it scales by CPU utilization.",
       "properties": {
         "cpu_utilization": {
           "anyOf": [
@@ -3051,9 +3039,9 @@
       "title": "ResourceQuantities",
       "type": "object"
     },
-    "ScalingBand": {
+    "ScalingSettings": {
       "additionalProperties": false,
-      "description": "A band of carbon intensities and what every target runs with while the intensity is in it",
+      "description": "What a target runs with: its replicas, and the requests and limits of its container, or in mode hpa the most\nreplicas its autoscaler may set, and limits where that pins it",
       "properties": {
         "replicas": {
           "anyOf": [
@@ -3133,58 +3121,107 @@
                 }
               ],
               "default": null,
-              "description": "The limits. Resources left out keep their limit from before the treatment"
+              "description": "The limits. Resources left out keep their limit from before the treatment. In mode hpa only where max_replicas\nis min_replicas"
             },
             {
               "$ref": "#/$defs/Placeholder"
             }
           ],
-          "description": "The limits. Resources left out keep their limit from before the treatment"
-        },
-        "below": {
+          "description": "The limits. Resources left out keep their limit from before the treatment. In mode hpa only where max_replicas\nis min_replicas"
+        }
+      },
+      "title": "ScalingSettings",
+      "type": "object"
+    },
+    "ScalingTarget": {
+      "additionalProperties": false,
+      "description": "A deployment the treatment scales, by the value of its label, with what it runs with on top of settings",
+      "properties": {
+        "replicas": {
           "anyOf": [
             {
               "anyOf": [
                 {
-                  "type": "number"
+                  "minimum": 0,
+                  "type": "integer"
                 },
                 {
                   "type": "null"
                 }
               ],
               "default": null,
-              "description": "The band holds intensities below this, in gCO2/kWh. The last band has none and holds all others",
-              "title": "Below"
+              "description": "The replicas, by default the ones before the treatment",
+              "title": "Replicas"
             },
             {
               "$ref": "#/$defs/Placeholder"
             }
           ],
-          "title": "Below",
-          "description": "The band holds intensities below this, in gCO2/kWh. The last band has none and holds all others"
-        }
-      },
-      "title": "ScalingBand",
-      "type": "object"
-    },
-    "ScalingTarget": {
-      "additionalProperties": false,
-      "description": "A deployment the treatment scales",
-      "properties": {
-        "label": {
+          "title": "Replicas",
+          "description": "The replicas, by default the ones before the treatment"
+        },
+        "max_replicas": {
           "anyOf": [
             {
-              "description": "The value of the label, for example recommendation",
-              "minLength": 1,
-              "title": "Label",
-              "type": "string"
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Mode hpa only: the most replicas the autoscaler of the target may set",
+              "title": "Max Replicas"
             },
             {
               "$ref": "#/$defs/Placeholder"
             }
           ],
-          "title": "Label",
-          "description": "The value of the label, for example recommendation"
+          "title": "Max Replicas",
+          "description": "Mode hpa only: the most replicas the autoscaler of the target may set"
+        },
+        "requests": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResourceQuantities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The requests. Resources left out keep their request from before the treatment"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The requests. Resources left out keep their request from before the treatment"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ResourceQuantities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The limits. Resources left out keep their limit from before the treatment. In mode hpa only where max_replicas\nis min_replicas"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "description": "The limits. Resources left out keep their limit from before the treatment. In mode hpa only where max_replicas\nis min_replicas"
         },
         "namespace": {
           "anyOf": [
@@ -3277,43 +3314,8 @@
           ],
           "title": "Min Replicas",
           "description": "Mode hpa only: the fewest replicas the autoscaler of this target may set, by default hpa.min_replicas"
-        },
-        "overrides": {
-          "anyOf": [
-            {
-              "anyOf": [
-                {
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/BandSettings"
-                      },
-                      {
-                        "$ref": "#/$defs/Placeholder"
-                      }
-                    ]
-                  },
-                  "type": "array"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "description": "One entry per band of the policy, in its order, with what this target runs with instead. {} keeps the band",
-              "title": "Overrides"
-            },
-            {
-              "$ref": "#/$defs/Placeholder"
-            }
-          ],
-          "title": "Overrides",
-          "description": "One entry per band of the policy, in its order, with what this target runs with instead. {} keeps the band"
         }
       },
-      "required": [
-        "label"
-      ],
       "title": "ScalingTarget",
       "type": "object"
     },
@@ -3840,6 +3842,38 @@
               "$ref": "#/$defs/Placeholder"
             }
           ]
+        },
+        "bands": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/TreatmentParams"
+                      },
+                      {
+                        "$ref": "#/$defs/Placeholder"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "One entry per band of experiment.carbon, in its order: a patch of params for that band, {} for params as they\nare. Mappings merge, null removes a key, lists replace. The treatment then follows the carbon curve: it is applied\nwhen the replay starts, gets the params of each band as the band changes, and is cleaned when the replay ends.\nOnly treatments that can change their params while in place take bands. Read back, each entry is the params of\nits band",
+              "title": "Bands"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Bands",
+          "description": "One entry per band of experiment.carbon, in its order: a patch of params for that band, {} for params as they\nare. Mappings merge, null removes a key, lists replace. The treatment then follows the carbon curve: it is applied\nwhen the replay starts, gets the params of each band as the band changes, and is cleaned when the replay ends.\nOnly treatments that can change their params while in place take bands. Read back, each entry is the params of\nits band"
         }
       },
       "required": [
@@ -4120,7 +4154,7 @@
             ]
           },
           "then": {
-            "description": "Scale deployments and change their resources along a carbon intensity curve, by the bands of a policy",
+            "description": "Scale deployments and change their resources to the params, and to those of every band of the carbon curve",
             "properties": {
               "params": {
                 "$ref": "#/$defs/CarbonAutoscaleParams"

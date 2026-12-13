@@ -76,5 +76,5 @@ The `slof` command, installed next to `oxn`, has two subcommands. Both read `oxn
 | A threshold SLI keeps its `target` and only its `value` is optimized, a ratio SLI only its `target`. | By design |
 | The optimized objectives come from the lowest attainment of the runs and a fixed margin, not from a confidence interval. With one run per variant they say nothing about the spread. | Open |
 | Ratio SLIs with `counter: false` assume that their queries return rates per second. | Open |
-| `carbon` takes the intensity from treatment records only, or a constant. A static variant cannot be weighed with the curve of a treated one. | Open |
+| `carbon` takes the intensity from treatment records only, or a constant. A static variant cannot be weighed with the curve of a treated one. | Resolved by [change 44](44-carbon-curve.md#the-carbon-section): `experiment.carbon` records the curve in every variant, `mode: fixed` for static ones |
 | A sum over pods that includes a stale series of a pod from an earlier run, such as a Locust master, drops when that series goes stale. The step across the drop gets the rate around it, which hides the error instead of reporting it. | Open |

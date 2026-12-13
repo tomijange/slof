@@ -62,8 +62,8 @@ def add_time_factor_option(target):
         metavar="FACTOR",
         help="For development only: run the timeline of every run FACTOR times faster, for example 10 to try a spec "
         "in a tenth of its time. The results are not comparable to full runs. "
-        "The load time, the wait and duration of treatments, the windows of responses and the replay of "
-        "carbon_autoscale are divided by it. Times of the SUE, such as a network delay, stay. Default is 1",
+        "The load time, the wait and duration of treatments, the windows of responses and the replay of the "
+        "carbon curve are divided by it. Times of the SUE, such as a network delay, stay. Default is 1",
     )
 
 

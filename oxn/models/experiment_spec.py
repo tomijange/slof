@@ -6,7 +6,6 @@ Connection: Built by validation.py and handed by the Engine to the orchestrators
 """
 
 import json
-import os
 from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Protocol, Union
 
 import pydantic
@@ -22,8 +21,15 @@ from pydantic import (
     model_validator,
 )
 
-from oxn.common.utils import time_string_to_seconds
-from oxn.models.treatment_params import TimeString, TreatmentParams, UncheckedParams
+from oxn.common.utils import merge_patch, time_string_to_seconds
+from oxn.models.carbon import CarbonSchedule
+from oxn.models.treatment_params import (  # noqa: F401, SPEC_DIR_CONTEXT_KEY is part of this module's interface
+    SPEC_DIR_CONTEXT_KEY,
+    TimeString,
+    TreatmentParams,
+    UncheckedParams,
+    resolve_spec_path,
+)
 from slof.evaluation.config import EvaluationConfig, cost_response_name
 from slof.openslo import OpenSloError, SloSet, load_documents, sli_response_name
 
@@ -121,6 +127,10 @@ class TreatmentCatalog(Protocol):
 
     def params_model(self, action: str) -> type[TreatmentParams]: ...
 
+    def follows_carbon(self, action: str) -> bool: ...
+
+    def check_bands(self, action: str, bands: List[TreatmentParams]) -> None: ...
+
 
 TREATMENTS_CONTEXT_KEY = "treatments"
 """Key of the TreatmentCatalog in the validation context of ExperimentSpec.model_validate"""
@@ -128,18 +138,6 @@ TREATMENTS_CONTEXT_KEY = "treatments"
 
 def _treatment_catalog(info: ValidationInfo) -> Optional[TreatmentCatalog]:
     return (info.context or {}).get(TREATMENTS_CONTEXT_KEY)
-
-
-SPEC_DIR_CONTEXT_KEY = "spec_dir"
-"""Key of the folder of the spec file in the validation context, which relative paths in the spec are resolved against"""
-
-
-def resolve_spec_path(path: str, info: ValidationInfo) -> str:
-    """A relative path joined with the folder of the spec file, if the context names it. Absolute paths stay as they are"""
-    spec_dir = (info.context or {}).get(SPEC_DIR_CONTEXT_KEY)
-    if spec_dir is None or os.path.isabs(path):
-        return path
-    return os.path.normpath(os.path.join(spec_dir, path))
 
 
 def _describe_errors(error: pydantic.ValidationError) -> str:
@@ -182,6 +180,30 @@ class TreatmentDescription(SpecModel):
     it, the next one starts right away and the treatment stays until the load ends"""
     params: SerializeAsAny[TreatmentParams] = Field(default_factory=dict, validate_default=True)
     """The params as the model of the treatment class, UncheckedParams if treatments are not checked"""
+    bands: Optional[List[SerializeAsAny[TreatmentParams]]] = None
+    """One entry per band of experiment.carbon, in its order: a patch of params for that band, {} for params as they
+    are. Mappings merge, null removes a key, lists replace. The treatment then follows the carbon curve: it is applied
+    when the replay starts, gets the params of each band as the band changes, and is cleaned when the replay ends.
+    Only treatments that can change their params while in place take bands. Read back, each entry is the params of
+    its band"""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bands_patch_the_params(cls, data: Any) -> Any:
+        """Turn every band's patch into the whole params of that band, before they are validated"""
+        if not isinstance(data, dict) or not isinstance(data.get("bands"), list):
+            return data
+        base = data.get("params", {})
+        if not isinstance(base, dict):
+            return data
+        return {
+            **data,
+            "bands": [merge_patch(base, patch) if isinstance(patch, dict) else patch for patch in data["bands"]],
+        }
+
+    def params_in_band(self, band: int) -> TreatmentParams:
+        """The params the treatment runs with in a band, its params if it has no bands"""
+        return self.bands[band] if self.bands is not None else self.params
 
     @property
     def wait_seconds(self) -> float:
@@ -196,6 +218,17 @@ class TreatmentDescription(SpecModel):
         if self.stage == "setup" and (self.wait is not None or self.duration is not None):
             raise ValueError(
                 "wait and duration only apply to the load stage, a setup treatment stays until the load ends"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _bands_only_under_load(self) -> "TreatmentDescription":
+        if self.bands is None:
+            return self
+        if self.stage != "load" or self.wait is not None or self.duration is not None:
+            raise ValueError(
+                "a treatment with bands needs stage: load and no wait or duration, the replay of experiment.carbon "
+                "decides when it starts and ends"
             )
         return self
 
@@ -224,6 +257,32 @@ class TreatmentDescription(SpecModel):
             return model.model_validate(params, context=info.context)
         except pydantic.ValidationError as e:
             raise ValueError(_describe_errors(e))
+
+    @field_validator("bands", mode="before")
+    @classmethod
+    def _bands_of_action(cls, bands: Any, info: ValidationInfo) -> Any:
+        if bands is None:
+            return None
+        if not isinstance(bands, list) or not bands:
+            raise ValueError("Expected a list with one entry per band of experiment.carbon")
+        catalog = _treatment_catalog(info)
+        action = info.data.get("action")
+        if catalog is None or action is None:
+            return [UncheckedParams.model_validate(band) if isinstance(band, dict) else band for band in bands]
+        if not catalog.follows_carbon(action):
+            raise ValueError(f"{action} cannot follow the carbon curve, it cannot change its params while in place")
+        model = catalog.params_model(action)
+        result = []
+        for i, band in enumerate(bands):
+            if isinstance(band, TreatmentParams):
+                result.append(band)
+                continue
+            try:
+                result.append(model.model_validate(band, context=info.context))
+            except pydantic.ValidationError as e:
+                raise ValueError(f"band {i}: {_describe_errors(e)}")
+        catalog.check_bands(action, result)
+        return result
 
 
 class HelmRelease(SpecModel):
@@ -589,6 +648,9 @@ class Experiment(SpecModel):
     """The SLOs of the experiment, stored with it for slof evaluate"""
     evaluation: Optional[EvaluationConfig] = None
     """How slof evaluate weighs the runs: the window and the costs the SLOs are traded against"""
+    carbon: Optional[CarbonSchedule] = None
+    """The carbon intensity curve every run replays, and its bands. Treatments with bands follow it, and the
+    evaluation weighs energy with it"""
     logs: List[ContainerLogs] = Field(default_factory=list)
     """Container logs to store with every run, for finding out later what went wrong in it"""
 
@@ -637,6 +699,20 @@ class Experiment(SpecModel):
         for cost in evaluation.costs:
             if cost.response is not None and cost.response not in metrics:
                 raise ValueError(f"evaluation: cost {cost.name} names {cost.response}, which is no metric response")
+        return self
+
+    @model_validator(mode="after")
+    def _bands_match_the_carbon_section(self) -> "Experiment":
+        for treatment in self.treatments:
+            if treatment.bands is None:
+                continue
+            if self.carbon is None:
+                raise ValueError(f"treatment {treatment.name} has bands, which need experiment.carbon")
+            if len(treatment.bands) != self.carbon.band_count:
+                raise ValueError(
+                    f"treatment {treatment.name} has {len(treatment.bands)} bands, experiment.carbon has "
+                    f"{self.carbon.band_count}"
+                )
         return self
 
     @model_validator(mode="after")

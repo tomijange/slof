@@ -1,5 +1,5 @@
-import copy
 import unittest
+from typing import cast
 
 import yaml
 
@@ -8,7 +8,7 @@ from oxn.common.utils import scale_time_string, time_string_to_seconds
 from oxn.core.time_factor import speed_up
 from oxn.core.validation import validate_syntax
 from oxn.tests.unit.spec_mocks import experiment_spec_mock
-from oxn.tests.unit.test_carbon_autoscale import PARAMS
+from oxn.tests.unit.test_carbon import CARBON
 from oxn.treatments.workload.carbon_autoscale import CarbonAutoscaleParams
 
 
@@ -69,23 +69,29 @@ class SpeedUpTest(unittest.TestCase):
         self.assertEqual(fast.duration, "6s")
         self.assertEqual(fast.params, spec.experiment.treatments[0].params)
 
-    def test_carbon_autoscale_replays_the_same_window_faster(self):
-        params = CarbonAutoscaleParams.model_validate({**copy.deepcopy(PARAMS), "min_hold": "2m"})
-        fast = params.sped_up(4)
-        self.assertEqual((fast.replay_over, fast.evaluate_every, fast.min_hold), ("6m", "15s", "30s"))
-        self.assertEqual(fast.intensity, params.intensity)
-        slow_steps = [(e.offset / 4, e.intensity, e.band, e.change) for e in params.evaluations()]
-        fast_steps = [(e.offset, e.intensity, e.band, e.change) for e in fast.evaluations()]
-        self.assertEqual(fast_steps, slow_steps)
-
-    def test_carbon_autoscale_in_mode_hpa_also_stabilizes_faster(self):
-        policy = [{"below": 150, "max_replicas": 3}, {"below": 300, "max_replicas": 2}, {"max_replicas": 1}]
-        params = CarbonAutoscaleParams.model_validate(
-            {**copy.deepcopy(PARAMS), "mode": "hpa", "hpa": {"cpu_utilization": 70}, "policy": policy}
+    def test_the_carbon_curve_and_the_bands_run_faster(self):
+        params = {
+            "namespace": "sue",
+            "label_selector": "app",
+            "targets": {"recommendation": {}},
+            "mode": "hpa",
+            "hpa": {"cpu_utilization": 70},
+            "settings": {"max_replicas": 3},
+        }
+        entry = {"action": "carbon_autoscale", "params": params, "bands": [{}, {"settings": {"max_replicas": 1}}]}
+        raw = yaml.safe_load(experiment_spec_mock)
+        raw["experiment"]["carbon"] = {**CARBON, "bands": [200], "min_hold": "2m"}
+        raw["experiment"]["treatments"] = [{"carbon": entry}]
+        fast = speed_up(validate_syntax(raw), 4).experiment
+        assert fast.carbon is not None
+        self.assertEqual(
+            (fast.carbon.replay_over, fast.carbon.evaluate_every, fast.carbon.min_hold), ("6m", "15s", "30s")
         )
-        fast = params.sped_up(10).hpa
-        assert fast is not None
-        self.assertEqual((fast.scale_down_stabilization, fast.cpu_utilization), ("30s", 70))
+        bands = [cast(CarbonAutoscaleParams, band) for band in fast.treatments[0].bands or []]
+        self.assertEqual([band.hpa.scale_down_stabilization for band in bands if band.hpa], ["1m15s", "1m15s"])
+        params_hpa = cast(CarbonAutoscaleParams, fast.treatments[0].params).hpa
+        assert params_hpa is not None
+        self.assertEqual(params_hpa.scale_down_stabilization, "1m15s")
 
 
 class TimeFactorOptionTest(unittest.TestCase):
