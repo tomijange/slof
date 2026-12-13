@@ -1,4 +1,4 @@
-"""Test slof evaluate: SLIs from samples, budgeting methods, costs, optimized objectives, the front and the CLI"""
+"""Test the evaluation: SLIs from samples, budgeting methods, costs, the frames of slof.load, refined SLOs, plots, CLI"""
 
 import contextlib
 import io
@@ -12,14 +12,15 @@ import pandas as pd
 import yaml
 from sqlalchemy.orm import Session
 
+import slof
 from slof import connect
 from slof.cli import main
-from slof.evaluation import evaluate
+from slof.evaluation import EvaluationError, load
 from slof.evaluation.config import Cost, EvaluationConfig
 from slof.evaluation.costs import aggregate
 from slof.evaluation.indicators import SliData, counter_steps
 from slof.evaluation.objectives import attainment_ratio
-from slof.evaluation.optimize import optimize_target, optimize_value, pareto_front, round_away_from_tight
+from slof.evaluation.optimize import optimize_target, optimize_value, pareto, pareto_front, round_away_from_tight
 from slof.models import (
     Experiment,
     MetricSample,
@@ -182,6 +183,10 @@ class OptimizeTest(unittest.TestCase):
         }
         self.assertEqual(["strict", "cheap", "missing"], pareto_front(points, [True, False]))
 
+    def test_pareto_marks_the_rows_of_any_frame(self):
+        frame = pd.DataFrame({"attained": [0.99, 0.9, 0.9], "carbon": [10.0, 5.0, 10.0]}, index=["a", "b", "c"])
+        self.assertEqual([True, True, False], pareto(frame, maximize=["attained"], minimize=["carbon"]).tolist())
+
 
 class CostTest(unittest.TestCase):
     def test_carbon_uses_the_intensity_in_force(self):
@@ -289,38 +294,79 @@ class EvaluateTest(unittest.TestCase):
         self.engine = connect(self.path, read_only=True)
         self.addCleanup(self.engine.dispose)
 
-    def objective(self, evaluation, variant: str, slo: str) -> pd.Series:
-        rows = evaluation.objectives
-        return rows[(rows.variant == variant) & (rows.slo == slo)].iloc[0]
+    def load(self, **options):
+        return load(self.path, **options)
 
-    def test_it_evaluates_every_completed_run_and_skips_the_others(self):
-        evaluation = evaluate(self.engine)
-        self.assertEqual(8, len(evaluation.runs))
-        self.assertTrue(any("run 5" in warning and "failed" in warning for warning in evaluation.warnings))
-        slow = evaluation.runs[(evaluation.runs.variant == "speed=slow") & (evaluation.runs.slo == "availability")]
+    def summary(self, **options) -> pd.DataFrame:
+        return self.load().summary(by="variant", **options).set_index("variant")
+
+    def refined(self, variant: str, objective: str) -> pd.Series:
+        rows = self.load().refine()
+        return rows[(rows.variant == variant) & (rows.objective == objective)].iloc[0]
+
+    def test_it_loads_every_completed_run_and_skips_the_others(self):
+        exp = self.load()
+        self.assertEqual(4, len(exp.runs))
+        self.assertEqual(["run", "variant", "repetition", "speed"], exp.keys)
+        self.assertEqual(["speed=fast", "speed=slow"], exp.variants)
+        self.assertTrue(any("run 5" in warning and "failed" in warning for warning in exp.warnings))
+
+    def test_the_package_exposes_load(self):
+        self.assertEqual(4, len(slof.load(self.path, 1).runs))
+        self.assertEqual(1, slof.experiments(self.path).iloc[0]["experiment"])
+
+    def test_samples_and_slis_line_up_on_the_window(self):
+        exp = self.load()
+        samples = exp.samples("sli:p95:value", window=True)
+        self.assertEqual({"run", "variant", "repetition", "speed", "t", "timestamp", "value", "labels"}, set(samples))
+        self.assertEqual(0, samples.t.min())
+        p95 = exp.sli("p95")
+        self.assertEqual({0.05}, set(p95[p95.speed == "fast"]["value"]))
+        success = exp.sli("availability")  # by the name of its SLO
+        self.assertTrue(all(math.isclose(value, 0.98) for value in success[success.speed == "slow"]["value"]))
+
+    def test_attainment_has_a_row_per_run_and_objective(self):
+        attainment = self.load().attainment()
+        self.assertEqual(8, len(attainment))
+        slow = attainment[(attainment.variant == "speed=slow") & (attainment.objective == "availability")]
         self.assertTrue(all(math.isclose(value, 0.98) for value in slow["attained"]))
+        self.assertTrue(all(slow["met"]))
 
-    def test_it_optimizes_targets_and_thresholds_per_variant(self):
-        evaluation = evaluate(self.engine)
-        self.assertAlmostEqual(0.999, self.objective(evaluation, "speed=fast", "availability")["optimized_target"])
-        self.assertAlmostEqual(0.979, self.objective(evaluation, "speed=slow", "availability")["optimized_target"])
-        self.assertAlmostEqual(0.051, self.objective(evaluation, "speed=fast", "latency")["optimized_value"])
-        self.assertAlmostEqual(0.31, self.objective(evaluation, "speed=slow", "latency")["optimized_value"])
-        self.assertTrue(self.objective(evaluation, "speed=fast", "latency")["met_as_written"])
-        self.assertFalse(self.objective(evaluation, "speed=slow", "latency")["met_as_written"])
+    def test_it_aggregates_costs_per_run_and_over_time(self):
+        exp = self.load()
+        costs = exp.costs().set_index("run")
+        self.assertEqual({10000.0, 5000.0}, set(costs["energy"].round(6)))
+        self.assertAlmostEqual(0.5, costs[costs.speed == "slow"]["carbon"].iloc[0])  # 5000 J at 360 g/kWh
+        power = exp.cost_series("energy")
+        self.assertAlmostEqual(1000 / STEP, power[power.speed == "fast"]["value"].mean())
+        self.assertEqual({"energy": "J", "carbon": "g"}, exp.units)
 
-    def test_it_aggregates_costs(self):
-        variants = evaluate(self.engine).variants.set_index("variant")
-        self.assertAlmostEqual(10000, variants.loc["speed=fast", "cost.energy"])
-        self.assertAlmostEqual(0.5, variants.loc["speed=slow", "cost.carbon"])  # 5000 J at 360 g/kWh
+    def test_the_summary_trades_attainment_against_cost(self):
+        variants = self.summary()
+        self.assertAlmostEqual(10000, variants.loc["speed=fast", "energy"])
+        self.assertAlmostEqual(0.98, variants.loc["speed=slow", "availability.min"])
+        self.assertEqual([True, False], variants["met"].tolist())
+        self.assertEqual([True, True], variants["on_front"].tolist())
+        self.assertEqual([True, False], self.summary(require_met=True)["on_front"].tolist())
+        self.assertEqual(["speed=fast", "speed=slow"], self.load().front())
 
-    def test_the_front_trades_strict_objectives_against_cost(self):
-        evaluation = evaluate(self.engine)
-        self.assertEqual(["speed=fast", "speed=slow"], evaluation.front)
-        self.assertEqual(["speed=fast"], evaluate(self.engine, require_met=True).front)
+    def test_it_refines_targets_and_thresholds_per_variant(self):
+        self.assertAlmostEqual(0.999, self.refined("speed=fast", "availability")["refined_target"])
+        self.assertAlmostEqual(0.979, self.refined("speed=slow", "availability")["refined_target"])
+        self.assertAlmostEqual(0.051, self.refined("speed=fast", "latency")["refined_value"])
+        self.assertAlmostEqual(0.31, self.refined("speed=slow", "latency")["refined_value"])
+        self.assertTrue(self.refined("speed=fast", "latency")["met"])
+        self.assertFalse(self.refined("speed=slow", "latency")["met"])
 
-    def test_optimized_slos_carry_their_origin(self):
-        slos = {slo.metadata.name: slo for slo in evaluate(self.engine).optimized["speed=slow"]}
+    def test_the_attainment_curve_crosses_the_target_at_the_refined_threshold(self):
+        curve = self.load().attainment_curve("latency", thresholds=[0.1, 0.31])
+        slow = curve[curve.variant == "speed=slow"].groupby("threshold")["attained"].min()
+        self.assertEqual({0.1: 0.0, 0.2: 0.0, 0.31: 1.0}, slow.to_dict())
+        with self.assertRaises(EvaluationError):
+            self.load().attainment_curve("availability")
+
+    def test_refined_slos_carry_their_origin(self):
+        slos = {slo.metadata.name: slo for slo in self.load().refined_slos("speed=slow")}
         latency = slos["latency"]
         self.assertAlmostEqual(0.31, number(latency.spec.objectives[0].value))
         annotations = latency.metadata.annotations or {}
@@ -332,18 +378,53 @@ class EvaluateTest(unittest.TestCase):
         path = os.path.join(self.folder, "other.yaml")
         with open(path, "w") as file:
             file.write(SLOS.split("---")[0])
-        evaluation = evaluate(self.engine, slo_paths=[path], config=EvaluationConfig())
-        self.assertEqual(["availability"], list(evaluation.slos.slos))
-        self.assertEqual([], [column for column in evaluation.variants.columns if column.startswith("cost.")])
+        exp = self.load(slos=path, config=EvaluationConfig())
+        self.assertEqual(["availability"], [info.column for info in exp.objectives])
+        self.assertEqual(
+            ["variant", "speed", "runs", "availability", "availability.min", "availability.max", "met"],
+            list(exp.summary(by="variant").columns[:7]),
+        )
 
-    def test_the_cli_writes_the_report_and_the_optimized_slos(self):
+    def test_records_and_treatments_are_keyed_by_run(self):
+        exp = self.load()
+        records = exp.records()
+        self.assertEqual([360.0] * 4, records["intensity"].tolist())
+        self.assertEqual([0.0] * 4, records["t"].tolist())
+        self.assertEqual([300.0] * 4, exp.treatments()["ended_at"].tolist())
+        self.assertIn("sli:p95:value", exp.responses()["response"].tolist())
+
+    def test_the_plots_draw_every_panel(self):
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        exp = self.load()
+        figure = slof.plot.timelines(exp)
+        self.assertEqual(5 * 2, len(figure.axes))  # success, p95, energy, carbon and the intensity of the records
+        plt.close(figure)
+        figure = slof.plot.tradeoff(exp)
+        self.assertEqual(2 * 2, len(figure.axes))
+        plt.close(figure)
+        plt.close(slof.plot.attainment_curve(exp, "latency"))
+
+    def test_the_cli_writes_the_report_figures_and_refined_slos(self):
         out = os.path.join(self.folder, "report")
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             main(["evaluate", "--db", self.path, "--out", out])
         self.assertIn("2 on the Pareto front", printed.getvalue())
-        for name in ("report.md", "runs.csv", "objectives.csv", "variants.csv"):
+        for name in (
+            "report.md",
+            "runs.csv",
+            "variants.csv",
+            "attainment.csv",
+            "refined.csv",
+            "timelines.png",
+            "tradeoff.png",
+            "curve-latency.png",
+        ):
             self.assertTrue(os.path.isfile(os.path.join(out, name)), name)
-        with open(os.path.join(out, "optimized", "speed=fast", "slos.yaml")) as file:
+        with open(os.path.join(out, "refined", "speed=fast", "slos.yaml")) as file:
             documents = list(yaml.safe_load_all(file))
         self.assertEqual(["availability", "latency"], [document["metadata"]["name"] for document in documents])
         with contextlib.redirect_stdout(io.StringIO()) as printed:
@@ -360,8 +441,9 @@ class EvaluateTest(unittest.TestCase):
     def test_the_cli_explains_missing_slos(self):
         with Session(connect(self.path)) as session, session.begin():
             session.query(SloDocument).delete()
+        self.assertEqual([], self.load().objectives)  # the data stays usable without SLOs
         with self.assertRaises(SystemExit) as raised:
-            main(["evaluate", "--db", self.path, "--out", os.path.join(self.folder, "report")])
+            main(["evaluate", "--db", self.path, "--out", os.path.join(self.folder, "report"), "--no-figures"])
         self.assertIn("has no SLOs stored", str(raised.exception.code))
 
 

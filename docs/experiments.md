@@ -618,7 +618,32 @@ Times are UTC unix timestamps in seconds, except the microseconds of spans. `sta
 
 ### Reading results
 
-`slof.connect` opens a database. With `read_only=True`, the file has to exist and cannot be changed. The `slof` package does not import `oxn`, so it brings no engine, treatments or Kubernetes client into a notebook. The relationships of the models load lazily, which suits a few runs:
+`slof.load` reads one experiment of a database and gives everything it measured as pandas frames, for notebooks and scripts. It needs no cluster and does not import `oxn`.
+
+```python
+import slof
+
+slof.experiments("oxn.sqlite")  # one row per experiment of the file
+exp = slof.load("oxn.sqlite")  # the latest experiment, or slof.load("oxn.sqlite", 3)
+exp.runs  # one row per evaluated run, with its window
+exp.samples("energy")  # the samples of a response of the spec
+exp.records("carbon_scaling")  # what a treatment recorded, one column per field
+```
+
+Every frame starts with the same **key columns**: `run`, `variant`, `repetition` and one column per factor of the [matrix](#matrix), such as `recommendation` and `scaling`. Frames can therefore be grouped by a factor, merged on `run` and plotted with any library. A time series also has `timestamp`, the unix time, and `t`, the seconds since the start of the run's [evaluation window](#the-evaluation-section), so the runs of an experiment line up.
+
+| Method | One row per | Columns besides the keys |
+|---|---|---|
+| `runs` | Evaluated run | `number`, `start` and `end` of the window, `seconds`, `treatments` the window covers |
+| `responses()` | Response | `response`, `type`, `runs` that have it, `rows` |
+| `samples(response, window=False)` | Sample of a metric response | `t`, `timestamp`, `value`, `labels` (a dict). With `window`, only those inside the window |
+| `spans(response)` | Span of a trace response | `t`, `trace_id`, `span_id`, `operation`, `service`, `start_us`, `duration_us` |
+| `treatments()` | Treatment | `treatment`, `action`, `stage`, `params`, `started_at` and `ended_at` relative to the window |
+| `records(treatment=None)` | Treatment record | `t`, `timestamp`, `treatment` and one column per field, such as `intensity` and `band` |
+| `intensity()` | Record with a carbon intensity | `t`, `timestamp`, `intensity` in gCO₂eq/kWh |
+| `loadgen()` | Endpoint of the load | `method`, `name`, `requests`, `failures` and response times |
+
+Runs that failed or have no load window are left out and listed in `exp.warnings`. The frames are read when first asked for and kept, so calling a method again is cheap. For queries of your own, the tables are SQLAlchemy models in `slof.models`:
 
 ```python
 from sqlalchemy import select
@@ -629,33 +654,39 @@ from slof.models import Run, RunStatus
 
 engine = connect("oxn.sqlite", read_only=True)
 with Session(engine) as session:
-    for run in session.scalars(select(Run).where(Run.experiment_id == 3, Run.status == RunStatus.COMPLETED)):
-        energy = next(r for r in run.responses if r.name == "energy")
-        print(run.variant, run.factors, len(energy.samples), [t.name for t in run.treatments])
+    runs = session.scalars(select(Run).where(Run.experiment_id == 3, Run.status == RunStatus.COMPLETED)).all()
 ```
 
-For many samples or spans, let pandas run the query. The mean of a metric response per variant over the completed runs of experiment 3:
-
-```python
-import pandas as pd
-from sqlalchemy import func
-
-from slof.models import MetricSample
-
-query = (
-    select(Run.variant, func.avg(MetricSample.value).label("mean"))
-    .join(Run, Run.id == MetricSample.run_id)
-    .where(Run.experiment_id == 3, Run.status == RunStatus.COMPLETED, MetricSample.response_name == "energy")
-    .group_by(Run.variant)
-)
-means = pd.read_sql(query, engine)
-```
-
-Plain SQL works too, with `json_extract` for the JSON columns. Run code that imports `slof` outside the folder that contains the SLOF repository: there, `slof` names the repository folder, not the package.
+`connect` with `read_only=True` needs the file to exist and cannot change it. The relationships of the models load lazily, which suits a few runs. Plain SQL works too, with `json_extract` for the JSON columns. Run code that imports `slof` outside the folder that contains the SLOF repository: there, `slof` names the repository folder, not the package.
 
 ## Evaluation
 
-`slof evaluate` evaluates the runs of an experiment against its SLOs and costs, and derives **optimized SLOs**: for every variant, the tightest objectives it met in all its runs. The variants on the Pareto front of these objectives against the costs each get their SLOs as OpenSLO files.
+The evaluation judges every run against the [SLOs](#slos) of the experiment and puts the attainment next to the costs of its `evaluation` section, such as energy and carbon. The SLOs as written are a starting point, not the truth: the trade-off shows which configurations keep them for how much, and the refined objectives propose tighter or looser ones to run the next experiment with.
+
+The same `slof.load` gives the evaluation as frames, and `slof.plot` draws it:
+
+```python
+exp = slof.load("oxn.sqlite", 3)
+exp.objectives  # every objective of the SLOs, with the column it gets
+exp.sli("users-latency-p95")  # an SLI of every run over time: t, value
+exp.attainment()  # every run against every objective: attained, target, met, budget_used
+exp.costs()  # every run: one column per cost
+exp.cost_series("energy")  # a cost over time, as a rate, such as watts
+exp.summary()  # one row per run: the attainment of every objective and every cost
+exp.summary(by="variant")  # one row per variant: lowest attainment, mean costs, on_front
+exp.attainment_curve("users-latency-p95")  # attainment at every threshold of a thresholdMetric
+exp.refine()  # the tightest objectives every variant met
+exp.refined_slos("recommendation=rust,scaling=static")  # them as OpenSLO SLOs
+
+slof.plot.timelines(exp)  # every SLI and cost over time, against the objectives
+slof.plot.tradeoff(exp, x="carbon", y="users-latency")
+slof.plot.attainment_curve(exp, "users-latency-p95")
+slof.pareto(frame, maximize=[...], minimize=[...])  # the Pareto front of any frame
+```
+
+`slof.load(..., slos=[...])` judges the runs against other OpenSLO files than the stored ones, such as refined SLOs or SLIs that name the responses of runs recorded without SLOs. `config` replaces the `evaluation` section, `window` only its window.
+
+`slof evaluate` writes the same as files:
 
 ```bash
 slof experiments                                  # list experiments and runs
@@ -670,19 +701,18 @@ slof evaluate --db results.sqlite --experiment 3 --require-met --out reports/sam
 | `--slos FILE...` | OpenSLO files instead of those stored with the experiment. Their SLIs can name stored responses with `response`, so runs recorded without SLOs can be evaluated |
 | `--config FILE` | A YAML file with an `evaluation` section, or a spec with one, instead of the stored spec's |
 | `--window treatment\|load` | Overrides the window of the config |
-| `--margin M` | Attainment an optimized target leaves below the lowest attainment of the runs, default 0.001 |
-| `--require-met` | Only variants that met every objective as written can be on the front, so the SLOs are only tightened |
+| `--margin M` | Attainment a refined target leaves below the lowest attainment of the runs, default 0.001 |
+| `--require-met` | Only variants that met every objective as written can be on the front |
+| `--no-figures` | Write the report and the CSV files only |
 | `--out FOLDER` | Default `reports/experiment-<id>` |
 
-It writes `report.md`, `runs.csv` (one row per run and objective, with the costs of the run), `objectives.csv` (one row per variant and objective), `variants.csv` (one row per variant: factors, costs, whether it met every objective, `on_front`) and `optimized/<variant>/slos.yaml` for every variant on the front. The same is available in Python, for notebooks:
-
-```python
-from slof import connect
-from slof.evaluation import evaluate
-
-result = evaluate(connect(read_only=True), experiment_id=3)  # oxn.sqlite in the working directory
-result.objectives, result.variants, result.front, result.optimized
-```
+| File | Contents |
+|---|---|
+| `report.md` | The SLOs as written, attainment against costs per variant with the front, the figures, the refined objectives |
+| `runs.csv`, `variants.csv` | `summary()` and `summary(by="variant")` |
+| `attainment.csv`, `refined.csv` | `attainment()` and `refine()` |
+| `timelines.png`, `tradeoff.png`, `curve-<objective>.png` | The figures of `slof.plot`, the curve for every objective of a `thresholdMetric` |
+| `refined/<variant>/slos.yaml` | `refined_slos()` of every variant on the front |
 
 ### The evaluation section
 
@@ -724,13 +754,31 @@ Each objective is evaluated per run over its window, by the budgeting method of 
 
 With `counter: true`, the events are what the counters grew by, handled like `increase`. Without it, the queries return rates per second and the events are the rate times the step. Slices of `timeSliceWindow` start at the beginning of the window, and the last one may be shorter. `--time-factor` divides `timeSliceWindow` by the factor. An objective is met if the attainment reaches its `target`. The `timeWindow` of an SLO, such as 28 days, is not used: a run is far shorter.
 
-### Optimized objectives
+### Trade-off
 
-For every variant, over all its runs:
+`summary(by="variant")` puts the variants side by side. Per objective it has the mean attainment of the variant's runs, `<objective>.min` and `<objective>.max`. Per cost it has the mean over the runs, `<cost>.min` and `<cost>.max`. `met` says whether every run met every objective as written. A run without data for an objective counts as attaining nothing, so its `.min` is empty.
 
-- **`ratioMetric`**: the `target` becomes the lowest attainment of the runs minus `--margin`, rounded down to steps of 0.0005 and below 1.
-- **`thresholdMetric`**: the `target` stays, and the `value` becomes the tightest threshold at which every run still reaches it. It is rounded to two significant digits away from tight: up for `lt` and `lte`, down for `gt` and `gte`.
+`on_front` marks the **Pareto front**: the variants that no other variant beats on every objective and every cost at once, with a higher lowest attainment and lower mean costs. Variants that tie on all of them are all kept. The lowest attainment is used because an SLO has to hold in every run, not on average. With `require_met`, only variants that met every objective can be on the front. With many objectives and costs, most variants end up on the front, because each is best at something. `slof.pareto` computes the front of any columns of any frame, such as one objective against one cost.
 
-The **Pareto front** holds the variants that no other variant beats on every optimized objective and every cost at once: a higher target or tighter value, and lower costs. Variants that tie on all of them are all kept. The optimized SLOs keep everything of the SLOs as written except the objectives, and carry annotations: `slof/experiment`, `slof/variant`, `slof/factor.<axis>`, `slof/runs`, `slof/margin`, `slof/attained.<objective>` (the lowest attainment), `slof/cost.<name>` (the mean over the runs) and `slof/time-factor` for a sped-up experiment.
+### Figures
 
-The report warns about runs that were not evaluated, SLIs without samples, a time factor other than 1, and a single run per variant, whose optimized objectives say nothing about the spread between runs.
+`slof.plot` draws with matplotlib and returns the figure, to show in a notebook or save with `savefig`. Functions that draw one panel take `ax`, to draw into a figure of your own.
+
+- **`timelines(exp, rows=None, columns=None, hue=None)`**: every SLI and cost over the window of every run, with the objectives as dashed lines. A cost is drawn as a rate, such as watts for an energy in joules, and the intensity of the treatment records as its own row. Every run is a line.
+- **`tradeoff(exp, x=None, y=None, hue=None, labels=None)`**: one panel per objective (`y`) and cost (`x`), by default all of them. A point is a variant at its mean cost and lowest attainment. The bars span the runs. Filled points are on the front of that panel, joined by a gray line. The dashed line is the target.
+- **`attainment_curve(exp, objective, thresholds=None, hue=None, xmax=None)`**: for an objective of a `thresholdMetric`, the attainment of every run at every threshold. Where a variant's lowest line crosses the target is the tightest threshold it meets. The thresholds sit at quantiles of the measured values, and the axis ends at their 95th percentile or 1.5 times the threshold as written, so outliers do not hide the thresholds that matter.
+
+Colors and columns follow the factors of the matrix. `hue` is what gets a color: `"variant"`, a factor or a list of factors. With up to eight variants, every variant gets its own color, and the tradeoff names every point. With more, the factor with the fewest levels gets the colors, and only the points on the front are named. `columns` of `timelines` splits the runs the same way: by variant up to six variants, else by the factor with the most levels, and `""` puts all runs into one column. Both also take a level per variant, `{variant: level}`, for groups the matrix does not name, such as the policy part of a level like `carbon_limits_2025-04-04`. `variants` makes `timelines` draw only those. Eight colors are the most that stay apart, also for color-blind readers. Levels past the eighth are gray.
+
+`slof.plot.style_axes(ax)` and `slof.plot.reference_line(ax, value, text)` give figures of your own the same look and dashed objective lines.
+
+### Refined objectives
+
+`refine()` gives, for every variant over all its runs, the tightest objective it met:
+
+- **`ratioMetric`**: the `target` becomes the lowest attainment of the runs minus the margin, 0.001 by default, rounded down to steps of 0.0005 and below 1.
+- **`thresholdMetric`**: the `target` stays, and the `value` becomes the tightest threshold at which every run still reaches it. It is rounded to two significant digits away from tight: up for `lt` and `lte`, down for `gt` and `gte`. For a `ratioMetric`, the threshold is part of the query, such as the `le` bucket of a histogram, so only its target can be refined.
+
+`refined_slos(variant)` returns the SLOs with these objectives. They keep everything of the SLOs as written except the objectives, and carry annotations: `slof/experiment`, `slof/variant`, `slof/factor.<axis>`, `slof/runs`, `slof/margin`, `slof/attained.<objective>` (the lowest attainment), `slof/cost.<name>` (the mean over the runs) and `slof/time-factor` for a sped-up experiment. `slof.openslo.dump` writes them as YAML. They are candidates: run the next experiment with them, or judge an experiment against them with `slof.load(..., slos=[...])`.
+
+`exp.warnings` and the report list runs that were not evaluated, SLIs and costs without samples, a time factor other than 1, and a single run per variant, which says nothing about the spread between runs.

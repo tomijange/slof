@@ -65,14 +65,24 @@ oxn experiments/test.yml
 
 ## Evaluate an experiment
 
-`slof`, installed with `oxn`, evaluates what `oxn` stored. Like `oxn`, it uses `oxn.sqlite` in the working directory, or the file given with `--db`. For a spec with [SLOs](experiments.md#slos), such as `experiments/recommendation_k8_slos.yml`, it reports which variants met them, and writes the tightest SLOs each variant met as OpenSLO files:
+`slof`, installed with `oxn`, evaluates what `oxn` stored. Like `oxn`, it uses `oxn.sqlite` in the working directory, or the file given with `--db`. For a spec with [SLOs](experiments.md#slos), such as `experiments/recommendation_k8_slos.yml`, it writes a report with figures of the attainment against the costs, and the tightest SLOs each variant met as OpenSLO files:
 
 ```bash
 slof experiments
 slof evaluate
 ```
 
-See [Evaluation](experiments.md#evaluation).
+In a notebook, `slof.load` gives the same as pandas frames and `slof.plot` the figures:
+
+```python
+import slof
+
+exp = slof.load()  # the latest experiment in oxn.sqlite
+exp.summary(by="variant")
+slof.plot.tradeoff(exp)
+```
+
+See [Reading results](experiments.md#reading-results) and [Evaluation](experiments.md#evaluation).
 
 ## Run the tests
 

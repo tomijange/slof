@@ -55,6 +55,8 @@ The `slof` command, installed next to `oxn`, has two subcommands. Both read `oxn
 
 `--slos` and `--config` replace the stored files and section, so runs recorded before this change can be evaluated with SLIs that name their responses. The same evaluation is `slof.evaluation.evaluate` for notebooks.
 
+> **Note:** [Change 40](40-evaluation-api.md) replaces `slof.evaluation.evaluate` with `slof.load`, renames the optimized objectives to refined ones, builds the front from the lowest attainment against the costs, and adds figures. The files are now `refined.csv` and `refined/<variant>/slos.yaml` instead of `objectives.csv` and `optimized/<variant>/slos.yaml`.
+
 **Why.** An SLO is a trade-off: a stricter one costs more resources, energy and carbon. Running each configuration as a variant and deriving the SLOs it can promise turns that trade-off into a choice between a few OpenSLO files.
 
 ## Example spec

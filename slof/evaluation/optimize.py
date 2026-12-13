@@ -16,6 +16,7 @@ import math
 from typing import Dict, List, Optional, Sequence
 
 import numpy as np
+import pandas as pd
 
 from slof.evaluation.indicators import SliData
 from slof.evaluation.objectives import attainment_ratio
@@ -124,3 +125,21 @@ def pareto_front(points: Dict[str, List[Optional[float]]], higher_is_better: Lis
 
     scores = {key: oriented(values) for key, values in points.items()}
     return [key for key, score in scores.items() if not any(dominates(other, score) for other in scores.values())]
+
+
+def pareto(frame: pd.DataFrame, maximize: Sequence[str] = (), minimize: Sequence[str] = ()) -> pd.Series:
+    """
+    Whether each row of frame is on the Pareto front of the given columns, as a boolean Series on frame's index
+
+    A row is on the front if no other row is at least as good in every column and better in one. A missing value is
+    the worst possible. Works on any frame, such as summary(by="variant") or a table of your own.
+    """
+    columns = list(maximize) + list(minimize)
+    if not columns:
+        return pd.Series(True, index=frame.index)
+    points: Dict[str, List[Optional[float]]] = {
+        str(index): [None if pd.isna(value) else float(value) for value in row]
+        for index, row in zip(frame.index, frame[columns].itertuples(index=False))
+    }
+    front = set(pareto_front(points, [True] * len(maximize) + [False] * len(minimize)))
+    return pd.Series([str(index) in front for index in frame.index], index=frame.index, name="on_front")

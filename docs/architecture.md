@@ -13,7 +13,7 @@
 | `oxn/loadgen/` | `locust_kubernetes.py`, which runs Locust in the cluster, and `kubernetes/`, the templates and metrics module of its pods |
 | `oxn/observability/` | `prometheus.py`, `jaeger.py`, `observer.py`, `responses.py`, `dashboard.py` for `--dashboard` |
 | `oxn/storage/` | `database.py`, which writes every run to the results database |
-| `slof/` | A second package next to `oxn`: `models.py` (SQLAlchemy models of the results database), `database.py` (`connect`), `openslo.py` (OpenSLO v1 models), `evaluation/` (`slof evaluate`) and `cli.py` (the `slof` command). It does not import `oxn`, so evaluation code can use it on its own. `oxn` imports its OpenSLO and evaluation models to check a spec |
+| `slof/` | A second package next to `oxn`: `models.py` (SQLAlchemy models of the results database), `database.py` (`connect`), `openslo.py` (OpenSLO v1 models), `evaluation/` (`slof.load` and the evaluation), `plot.py` (the figures) and `cli.py` (the `slof` command). It does not import `oxn`, so evaluation code can use it on its own, and it loads pandas and matplotlib only when used. `oxn` imports its OpenSLO and evaluation models to check a spec |
 | `oxn/common/` | `errors.py`, `utils.py`, `settings.py`, `log.py` |
 | `oxn/models/` | `experiment_spec.py` (typed model of an experiment spec), `treatment_params.py` (base classes of treatment params), `orchestrator.py` (the orchestrator interface), `workload.py` (the workloads it acts on) and base classes for load generators, treatments and responses |
 | `oxn/steering/` | Sidecar container and controller that apply network faults inside pods, Kubernetes only |
@@ -42,13 +42,13 @@ After every run, the engine records whether it completed, failed or was interrup
 
 ## Evaluation
 
-`slof evaluate` reads a results database without `oxn`. `slof/cli.py` parses the command line and calls `evaluate` in `slof/evaluation/__init__.py`:
+`slof.load` reads a results database without `oxn` and returns an `ExperimentResults` from `slof/evaluation/results.py`. It reads everything lazily and keeps what it read:
 
-1. `data.py` reads the experiment, its completed runs with the window of each, and the stored OpenSLO files. `config.py` reads the `evaluation` section from the stored spec.
-2. `openslo.py` parses and resolves the SLOs, or the files given with `--slos`.
+1. `data.py` reads the experiment, its completed runs with the window of each, the stored OpenSLO files, and the samples of a response for all runs in one query. `config.py` reads the `evaluation` section from the stored spec.
+2. `openslo.py` parses and resolves the SLOs, or the files given to `load`.
 3. For every run and SLI, `indicators.py` turns the samples of its responses into events, ratios or values. `objectives.py` computes the attainment of every objective by its budgeting method. `costs.py` aggregates the costs.
-4. `optimize.py` derives the tightest objectives every variant met and the Pareto front against the costs.
-5. `report.py` writes the report, the CSV files and the optimized SLOs.
+4. `results.py` puts the run, variant, repetition and factors in front of every frame and builds the summary per run and variant. `optimize.py` computes the Pareto front and the refined objectives.
+5. `plot.py` draws the figures. `report.py` writes the report, the CSV files, the figures and the refined SLOs, which is what `slof evaluate` in `cli.py` does.
 
 ## Orchestrators
 

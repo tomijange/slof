@@ -120,12 +120,17 @@ def load_experiment(engine: Engine, experiment_id: int, window: Window) -> Exper
 
 def samples(engine: Engine, run_id: int, response: str) -> pd.DataFrame:
     """The samples of a metric response: timestamp, value, labels (a dict). Empty if the run did not record it"""
-    query = select(MetricSample.timestamp, MetricSample.value, MetricSample.labels).where(
-        MetricSample.run_id == run_id, MetricSample.response_name == response
-    )
+    return samples_of_runs(engine, [run_id], response).drop(columns="run")
+
+
+def samples_of_runs(engine: Engine, run_ids: List[int], response: str) -> pd.DataFrame:
+    """The samples of a metric response in several runs, in one query: run, timestamp, value, labels (a dict)"""
+    query = select(
+        MetricSample.run_id.label("run"), MetricSample.timestamp, MetricSample.value, MetricSample.labels
+    ).where(MetricSample.run_id.in_(run_ids), MetricSample.response_name == response)
     frame = pd.read_sql(query, engine)
     frame["labels"] = frame["labels"].map(lambda labels: json.loads(labels) if isinstance(labels, str) else labels)
-    return frame.sort_values("timestamp", kind="stable").reset_index(drop=True)
+    return frame.sort_values(["run", "timestamp"], kind="stable").reset_index(drop=True)
 
 
 def intensity_records(engine: Engine, run_id: int) -> pd.DataFrame:

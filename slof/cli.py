@@ -5,7 +5,8 @@ The slof command: evaluates the results oxn wrote
     slof evaluate --experiment 3
     slof evaluate --db results/sampling.sqlite --experiment 1 --slos slos/shop.yaml --config evaluation.yaml
 
-Both read oxn.sqlite in the working directory, where oxn writes it, or the file given with --db, as oxn does.
+Both read oxn.sqlite in the working directory, where oxn writes it, or the file given with --db, as oxn does. For
+anything the report does not show, use the same results in Python: slof.load, see slof.evaluation.results.
 """
 
 import argparse
@@ -16,15 +17,13 @@ from typing import List, Optional
 
 import pydantic
 import yaml
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from slof.database import DEFAULT_DATABASE, connect
-from slof.evaluation import DEFAULT_MARGIN, EvaluationError, evaluate
-from slof.evaluation.config import EvaluationConfig
+from slof.evaluation import DEFAULT_MARGIN, EvaluationConfig, EvaluationError, load
 from slof.evaluation.data import stored_slo_texts
 from slof.evaluation.report import write
-from slof.models import Experiment, Run
+from slof.models import Experiment
 from slof.openslo import OpenSloError
 
 
@@ -37,15 +36,15 @@ def _time(timestamp: Optional[float]) -> str:
 def list_experiments(database: str) -> None:
     engine = connect(database, read_only=True)
     with Session(engine) as session:
-        for experiment in session.scalars(select(Experiment).order_by(Experiment.id)):
-            statuses = session.execute(
-                select(Run.status, func.count()).where(Run.experiment_id == experiment.id).group_by(Run.status)
-            ).all()
-            counts = ", ".join(f"{count} {status.value}" for status, count in statuses) or "no runs"
+        for experiment in session.query(Experiment).order_by(Experiment.id):
+            counts: dict = {}
+            for run in experiment.runs:
+                counts[run.status.value] = counts.get(run.status.value, 0) + 1
+            text = ", ".join(f"{count} {status}" for status, count in counts.items()) or "no runs"
             factor = f", time factor {experiment.time_factor:g}" if experiment.time_factor != 1 else ""
             documents = stored_slo_texts(engine, experiment.id)
             slos = f", {len(documents)} SLO files" if documents else ""
-            print(f"{experiment.id}: {experiment.spec_path}, {_time(experiment.started_at)}: {counts}{factor}{slos}")
+            print(f"{experiment.id}: {experiment.spec_path}, {_time(experiment.started_at)}: {text}{factor}{slos}")
             for run in experiment.runs:
                 print(
                     f"    run {run.id} #{run.number} r{run.repetition} {run.variant or '(no matrix)'}: {run.status.value}"
@@ -64,28 +63,30 @@ def _config(path: Optional[str]) -> Optional[EvaluationConfig]:
 
 
 def run_evaluation(arguments: argparse.Namespace) -> None:
-    engine = connect(arguments.database, read_only=True)
-    evaluation = evaluate(
-        engine,
-        experiment_id=arguments.experiment,
-        slo_paths=arguments.slos,
+    exp = load(
+        connect(arguments.database, read_only=True),
+        experiment=arguments.experiment,
+        slos=arguments.slos,
         config=_config(arguments.config),
         window=arguments.window,
-        margin=arguments.margin,
-        require_met=arguments.require_met,
     )
-    folder = arguments.out or os.path.join("reports", f"experiment-{evaluation.experiment.id}")
-    files = write(evaluation, folder)
-    for warning in evaluation.warnings:
+    if exp.slos is None:
+        raise EvaluationError(f"experiment {exp.id} has no SLOs stored with it, give OpenSLO files with --slos")
+    if not 0 <= arguments.margin < 1:
+        raise EvaluationError(f"--margin must be in [0, 1), got {arguments.margin}")
+    folder = arguments.out or os.path.join("reports", f"experiment-{exp.id}")
+    files = write(exp, folder, margin=arguments.margin, require_met=arguments.require_met, figures=arguments.figures)
+    for warning in exp.warnings:
         print(f"Warning: {warning}", file=sys.stderr)
-    met = evaluation.variants[evaluation.variants.met_as_written]["variant"].tolist()
+    variants = exp.summary(by="variant", require_met=arguments.require_met)
+    met = int(variants["met"].sum()) if not variants.empty else 0
+    front = variants.loc[variants["on_front"], "variant"].tolist() if not variants.empty else []
     print(
-        f"Experiment {evaluation.experiment.id}: {len(evaluation.experiment.runs)} runs, "
-        f"{len(evaluation.variants)} variants, {len(met)} meet every objective as written, "
-        f"{len(evaluation.front)} on the Pareto front"
+        f"Experiment {exp.id}: {len(exp.experiment.runs)} runs, {len(exp.variants)} variants, "
+        f"{met} meet every objective as written, {len(front)} on the Pareto front"
     )
-    for variant in evaluation.front:
-        print(f"  front: {variant or '(no matrix)'} -> {files[f'optimized {variant}']}")
+    for variant in front:
+        print(f"  front: {variant or '(no matrix)'} -> {files[f'refined {variant}']}")
     print(f"Report: {files['report']}")
 
 
@@ -108,9 +109,9 @@ def parser() -> argparse.ArgumentParser:
 
     evaluation = commands.add_parser(
         "evaluate",
-        help="Evaluate an experiment against its SLOs and costs, and write optimized SLOs",
-        description="Evaluate an experiment against its OpenSLO SLOs and costs. Writes a report, CSV files and, for "
-        "every variant on the Pareto front of objectives against costs, its SLOs with optimized objectives.",
+        help="Evaluate an experiment against its SLOs and costs, and write a report with figures",
+        description="Evaluate an experiment against its OpenSLO SLOs and costs. Writes a report, CSV files, figures "
+        "and, for every variant on the Pareto front of attainment against costs, its SLOs with refined objectives.",
     )
     _database_option(evaluation)
     evaluation.add_argument("--experiment", type=int, help="Experiment id, default the latest")
@@ -127,12 +128,15 @@ def parser() -> argparse.ArgumentParser:
         "--margin",
         type=float,
         default=DEFAULT_MARGIN,
-        help=f"Attainment an optimized target leaves below the lowest of the runs, default {DEFAULT_MARGIN:g}",
+        help=f"Attainment a refined target leaves below the lowest of the runs, default {DEFAULT_MARGIN:g}",
     )
     evaluation.add_argument(
         "--require-met",
         action="store_true",
-        help="Only variants that met every objective as written can be on the front, so SLOs are only tightened",
+        help="Only variants that met every objective as written can be on the front",
+    )
+    evaluation.add_argument(
+        "--no-figures", dest="figures", action="store_false", help="Write the report and CSV files only"
     )
     evaluation.add_argument("--out", help="Output folder, default reports/experiment-<id>")
     return root
