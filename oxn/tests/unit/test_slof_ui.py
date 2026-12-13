@@ -11,14 +11,15 @@ from unittest import mock
 
 import plotly
 import yaml
-from sqlalchemy import Engine
+from sqlalchemy import Engine, delete
 from sqlalchemy.orm import Session
 
+import slof
 from oxn.tests.unit import test_slo_evaluation as evaluation
 from slof import connect, views
 from slof.cli import main
 from slof.evaluation import EvaluationError, load
-from slof.models import Log, TreatmentRecord
+from slof.models import CarbonRecord, Log
 from slof.openslo import from_texts
 from slof.ui import data, figures
 from slof.ui.app import OWN, App, pick
@@ -27,7 +28,7 @@ FAST, SLOW = "speed=fast", "speed=slow"
 
 
 class UiTest(unittest.TestCase):
-    """The experiment of EvaluateTest, with bands recorded by the first fast run and a log of the failed run"""
+    """The experiment of EvaluateTest, with the bands of the first fast run changing and a log of the failed run"""
 
     path: str
     engine: Engine
@@ -37,10 +38,18 @@ class UiTest(unittest.TestCase):
         evaluation.EvaluateTest.setUp(self)  # ty: ignore[invalid-argument-type]
         engine = connect(self.path)
         with Session(engine) as session, session.begin():
+            session.execute(delete(CarbonRecord).where(CarbonRecord.run_id == 1))
             for offset, band in ((0, 2), (60, 2), (120, 0), (240, 1)):
                 session.add(
-                    TreatmentRecord(
-                        run_id=1, treatment_name="observe", timestamp=evaluation.START + offset, data={"band": band}
+                    CarbonRecord(
+                        run_id=1,
+                        timestamp=evaluation.START + offset,
+                        trace_time=float(offset),
+                        intensity=360.0,
+                        wanted_band=band,
+                        band=band,
+                        change=offset in (0, 120, 240),
+                        applied_at=None,
                     )
                 )
             session.add(
@@ -79,7 +88,10 @@ class UiTest(unittest.TestCase):
 
     def test_bands_become_spans_of_minutes_from_the_first_run(self):
         bands = data.band_segments(self.exp, [FAST, SLOW])
-        self.assertEqual(bands.values.tolist(), [[FAST, 2, 0.0, 2.0], [FAST, 0, 2.0, 4.0], [FAST, 1, 4.0, 5.0]])
+        self.assertEqual(
+            bands.values.tolist(),
+            [[FAST, 2, 0.0, 2.0], [FAST, 0, 2.0, 4.0], [FAST, 1, 4.0, 5.0], [SLOW, 0, 0.0, 5.0]],
+        )
 
     def test_the_tradeoff_marks_the_front_of_the_objective_and_cost(self):
         frame = views.tradeoff(self.exp, "latency", "energy").set_index("variant")
@@ -100,7 +112,7 @@ class UiTest(unittest.TestCase):
         self.assertEqual(sorted(from_texts({name: text}).slos), ["availability", "latency"])
 
     def test_logs_of_failed_runs_can_be_filtered(self):
-        logs = data.experiment_logs(self.engine, 1)
+        logs = slof.logs(self.engine, 1)
         (option,) = data.log_options(logs)
         self.assertIn("run 5 (failed)", str(option["label"]))
         text, count = data.log_lines(logs, 0, "ERROR")

@@ -15,7 +15,7 @@ from dash import Dash, Input, Output, State, html
 from sqlalchemy import Engine
 
 from slof import views
-from slof.evaluation import DEFAULT_MARGIN, ExperimentResults, load
+from slof.evaluation import DEFAULT_MARGIN, ExperimentResults, load, logs
 from slof.evaluation.data import EvaluationError, latest_experiment
 from slof.openslo import OpenSloError
 from slof.ui import data, figures, layout
@@ -52,7 +52,7 @@ class Results:
 
     def logs(self, experiment: int) -> pd.DataFrame:
         if experiment not in self._logs:
-            self._logs[experiment] = data.experiment_logs(self.engine, experiment)
+            self._logs[experiment] = logs(self.engine, experiment)
         return self._logs[experiment]
 
 

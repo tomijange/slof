@@ -272,8 +272,18 @@ class EvaluateTest(unittest.TestCase):
                     )
                     session.flush()
                     session.add(
-                        TreatmentRecord(
-                            run_id=run.id, treatment_name="observe", timestamp=START, data={"intensity": 360.0}
+                        TreatmentRecord(run_id=run.id, treatment_name="observe", timestamp=START, data={"replicas": 2})
+                    )
+                    session.add(
+                        CarbonRecord(
+                            run_id=run.id,
+                            timestamp=START,
+                            trace_time=0.0,
+                            intensity=360.0,
+                            wanted_band=0,
+                            band=0,
+                            change=True,
+                            applied_at=None,
                         )
                     )
                     fast = level == "fast"
@@ -442,7 +452,8 @@ class EvaluateTest(unittest.TestCase):
     def test_records_and_treatments_are_keyed_by_run(self):
         exp = self.load()
         records = exp.records()
-        self.assertEqual([360.0] * 4, records["intensity"].tolist())
+        self.assertEqual([2] * 4, records["replicas"].tolist())
+        self.assertEqual([360.0] * 4, exp.intensity()["intensity"].tolist())
         self.assertEqual([0.0] * 4, records["t"].tolist())
         self.assertEqual([300.0] * 4, exp.treatments()["ended_at"].tolist())
         self.assertIn("sli:p95:value", exp.responses()["response"].tolist())
@@ -455,7 +466,7 @@ class EvaluateTest(unittest.TestCase):
 
         exp = self.load()
         figure = slof.plot.timelines(exp)
-        self.assertEqual(5 * 2, len(figure.axes))  # success, p95, energy, carbon and the intensity of the records
+        self.assertEqual(5 * 2, len(figure.axes))  # success, p95, energy, carbon and the intensity
         plt.close(figure)
         figure = slof.plot.tradeoff(exp)
         self.assertEqual(2 * 2, len(figure.axes))

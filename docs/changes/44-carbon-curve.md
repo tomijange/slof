@@ -49,6 +49,10 @@ The spec model also checks that:
 
 The runner starts the replay at the first load treatment with bands. It injects every treatment with bands with the params of the first band, gives each of them the params of the new band at every change, and cleans them after `replay_over`, the last one first. Load treatments before it run first, the others after the replay. Without a treatment with bands, the runner only records the curve from the start of the load stage.
 
+```{note}
+[Change 52](52-current-results-only.md) removes the fallback to treatment records. Runs from before this change have no intensity.
+```
+
 `ExperimentRunner.carbon_records()` returns one row per evaluation until the end of the load treatments. The engine stores them in the new `carbon_record` table (`CarbonRecord` in `slof/models.py`): `timestamp`, `trace_time`, `intensity`, `wanted_band`, `band`, `change` and `applied_at`. `intensity_records` in `slof/evaluation/data.py` reads them for the `carbon` cost, and falls back to the treatment records of runs from before this change.
 
 `--time-factor` speeds up `replay_over`, `evaluate_every` and `min_hold` of `carbon`, and the params of every band like `params`.

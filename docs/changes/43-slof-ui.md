@@ -31,6 +31,10 @@ Dash and Plotly are the `ui` extra of `setup.cfg`, `pip install -e '.[ui]'`. `sl
 The package `slof/ui/` has three modules. `data.py` shapes the frames of `slof.load`, `slof.logs` and `slof.experiments` for each view, without Dash or Plotly. `figures.py` draws the timelines and the trade-off with Plotly, in the colors of `slof.plot`. `app.py` lays out the tabs and wires the callbacks, which only pick inputs and call the other two. Like the rest of `slof`, it does not import `oxn`.
 
 - **Runs**: the warnings of the experiment, the evaluated runs, and every run with status, phase and error.
+```{note}
+[Change 52](52-current-results-only.md) shades the timelines by the band of `carbon_record`. Since [change 44](44-carbon-curve.md), treatments no longer record a band, so the shading was empty for newer runs.
+```
+
 - **Timelines**: one column per chosen variant, one row per SLI, cost and the intensity. Every run is a line, the objectives are dashed lines, and the bands a treatment recorded shade the column.
 - **Trade-off**: the lowest attainment of an objective against the mean of a cost per variant, as the front and the refined objectives use it. Filled points are on the front of every objective and cost, a line joins the front of the pair shown. A factor can split it into panels. Clicking a point adds its variant to the timelines and switches to them.
 - **Refine**: `refine()` at a chosen margin, for the variants on the front or all, and a download of `refined_slos()` of a variant as the OpenSLO file `slof evaluate` writes.

@@ -357,8 +357,8 @@ class ExperimentResults:
 
     def intensity(self) -> pd.DataFrame:
         """
-        The carbon intensity every run's carbon is weighed with: keys, t, timestamp, intensity in gCO2eq/kWh. What its
-        treatments recorded, or with with_curve the intensity of that curve at the run's trace times
+        The carbon intensity every run's carbon is weighed with: keys, t, timestamp, intensity in gCO2eq/kWh. The
+        intensity the run replayed, or with with_curve the intensity of that curve at the run's trace times
         """
         frames = []
         for run in self.experiment.runs:
@@ -375,6 +375,14 @@ class ExperimentResults:
                 own = self._carbon_records()
                 self._cache.intensity[run_id] = weighed_with(_of_run(own, run_id), self.weighing.reference)
         return self._cache.intensity[run_id]
+
+    def carbon(self) -> pd.DataFrame:
+        """
+        Every evaluation of experiment.carbon in every run: keys, t, timestamp, trace_time, intensity, band, the band
+        in place, and applied, whether treatments with bands took the band of a change there. Empty without a carbon
+        section. The intensity is the one each run replayed, also with with_curve
+        """
+        return self._with_keys(self._carbon_records())
 
     def _carbon_records(self) -> pd.DataFrame:
         return self._cached(("carbon_records",), lambda: carbon_records(self.engine, self._run_ids()))

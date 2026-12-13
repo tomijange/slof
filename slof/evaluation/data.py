@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
-from sqlalchemy import Engine, func, inspect, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from slof.evaluation.config import Window
@@ -65,9 +65,7 @@ class ExperimentData:
 
 
 def stored_slo_texts(engine: Engine, experiment_id: int) -> Dict[str, str]:
-    """The OpenSLO files stored with an experiment, by path. Files written before SLOF stored them have no such table"""
-    if not inspect(engine).has_table(SloDocument.__tablename__):
-        return {}
+    """The OpenSLO files stored with an experiment, by path"""
     with Session(engine) as session:
         documents = session.scalars(select(SloDocument).where(SloDocument.experiment_id == experiment_id)).all()
         return {document.path: document.yaml for document in documents}
@@ -149,14 +147,15 @@ def samples_of_runs(engine: Engine, run_ids: List[int], response: str) -> pd.Dat
 
 def carbon_records(engine: Engine, run_ids: List[int]) -> pd.DataFrame:
     """
-    The evaluations of experiment.carbon of several runs, in one query: run, timestamp, trace_time, intensity and
-    applied, whether treatments with bands took the band of a change there
+    The evaluations of experiment.carbon of several runs, in one query: run, timestamp, trace_time, intensity, band,
+    the band in place, and applied, whether treatments with bands took the band of a change there
     """
     query = select(
         CarbonRecord.run_id.label("run"),
         CarbonRecord.timestamp,
         CarbonRecord.trace_time,
         CarbonRecord.intensity,
+        CarbonRecord.band,
         CarbonRecord.applied_at,
     ).where(CarbonRecord.run_id.in_(run_ids))
     frame = pd.read_sql(query, engine)
@@ -166,29 +165,13 @@ def carbon_records(engine: Engine, run_ids: List[int]) -> pd.DataFrame:
 
 
 def intensity_records(engine: Engine, run_id: int) -> pd.DataFrame:
-    """
-    timestamp and intensity the run replayed: its evaluations of experiment.carbon, or in experiments from before the
-    carbon section, the treatment records that carry an intensity, such as carbon_autoscale's
-    """
-    with Session(engine) as session:
-        carbon = session.execute(
-            select(CarbonRecord.timestamp, CarbonRecord.intensity)
-            .where(CarbonRecord.run_id == run_id)
-            .order_by(CarbonRecord.timestamp)
-        ).all()
-    if carbon:
-        return pd.DataFrame([{"timestamp": t, "intensity": i} for t, i in carbon], columns=["timestamp", "intensity"])
-    with Session(engine) as session:
-        rows = session.execute(
-            select(TreatmentRecord.timestamp, TreatmentRecord.data).where(TreatmentRecord.run_id == run_id)
-        ).all()
-    records = []
-    for timestamp, data in rows:
-        if isinstance(data, dict) and isinstance(data.get("intensity"), (int, float)):
-            records.append({"timestamp": timestamp, "intensity": float(data["intensity"])})
-    frame = pd.DataFrame(records, columns=["timestamp", "intensity"])
-    # all targets of one evaluation share its intensity
-    return frame.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
+    """timestamp and intensity of every evaluation of experiment.carbon in a run, empty without a carbon section"""
+    query = (
+        select(CarbonRecord.timestamp, CarbonRecord.intensity)
+        .where(CarbonRecord.run_id == run_id)
+        .order_by(CarbonRecord.timestamp)
+    )
+    return pd.read_sql(query, engine)
 
 
 def experiment_rows(engine: Engine) -> pd.DataFrame:

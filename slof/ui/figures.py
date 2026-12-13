@@ -49,7 +49,7 @@ def timelines(exp: ExperimentResults, variants: Sequence[str], rows: Sequence[st
     """
     One column per variant, one row per SLI, cost or the intensity, every run a line over the minutes of its window
 
-    The objectives of an SLI are dashed lines. Where a treatment recorded bands, such as carbon_autoscale, the column
+    The objectives of an SLI are dashed lines. Where the runs replayed a carbon curve, the column
     is shaded by band, darker for a higher one.
     """
     variants = [variant for variant in exp.variants if variant in variants]

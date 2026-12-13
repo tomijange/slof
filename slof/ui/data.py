@@ -13,7 +13,7 @@ import pandas as pd
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
-from slof.evaluation import ExperimentResults, experiments, logs
+from slof.evaluation import ExperimentResults, experiments
 from slof.evaluation.data import EvaluationError
 from slof.evaluation.report import variant_folder
 from slof.models import Run
@@ -79,23 +79,20 @@ def run_table(engine: Engine, experiment: int) -> pd.DataFrame:
 
 def band_segments(exp: ExperimentResults, variants: Sequence[str]) -> pd.DataFrame:
     """
-    The bands a treatment recorded, such as those of carbon_autoscale, as spans of minutes per variant: variant, band,
-    start and end. From the first run of every variant, as its repetitions replay the same curve
+    The bands of experiment.carbon in place as spans of minutes per variant: variant, band, start and end. From the
+    first run of every variant, as its repetitions replay the same curve
     """
     columns = ["variant", "band", "start", "end"]
-    records = exp.records()
-    if records.empty or "band" not in records:
-        return pd.DataFrame(columns=columns)
+    carbon = exp.carbon()
     rows = []
     for variant in variants:
-        part = records[(records["variant"] == variant) & records["band"].notna()]
+        part = carbon[carbon["variant"] == variant]
         if part.empty:
             continue
-        part = part[part["run"] == part["run"].min()]
-        # every target is in the same band, so one band per evaluation
-        steps = part.groupby("t", sort=True)["band"].max()
-        end = float(exp.runs.loc[exp.runs["run"] == part["run"].iloc[0], "seconds"].iloc[0])
-        times, bands = list(steps.index), list(steps.values)
+        run = part["run"].min()
+        part = part[part["run"] == run].sort_values("t")
+        end = float(exp.runs.loc[exp.runs["run"] == run, "seconds"].iloc[0])
+        times, bands = part["t"].tolist(), part["band"].tolist()
         start = 0
         for index in range(1, len(times) + 1):
             if index == len(times) or bands[index] != bands[start]:
@@ -179,13 +176,3 @@ def log_lines(frame: pd.DataFrame, position: int, pattern: str = "", most: int =
             raise EvaluationError(f"not a regular expression: {error}") from error
         lines = [line for line in lines if expression.search(line)]
     return "\n".join(lines[-most:]), len(lines)
-
-
-def experiment_logs(engine: Engine, experiment: int) -> pd.DataFrame:
-    """slof.logs of an experiment, empty for a database written before oxn stored logs"""
-    try:
-        return logs(engine, experiment)
-    except Exception as error:  # an older file without the table
-        if "no such table" in str(error):
-            return pd.DataFrame(columns=["run", "variant", "status", "pod", "container", "previous", "text"])
-        raise

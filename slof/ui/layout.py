@@ -65,7 +65,7 @@ def _timelines_tab() -> dcc.Tab:
             ),
             html.P(
                 "Every run of a variant is a line over the minutes of its window. Dashed lines are the "
-                "objectives. Shading marks the bands a treatment recorded, darker for a higher one.",
+                "objectives. Shading marks the band of the carbon curve in place, darker for a higher one.",
                 style=NOTE,
             ),
             dcc.Loading(dcc.Graph(id="timelines", config={"displaylogo": False})),

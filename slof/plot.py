@@ -149,7 +149,7 @@ def timelines(
     SLIs and costs of every run over its window, with the objectives as dashed lines, as in a run-by-run comparison
 
     rows are SLIs, SLOs (for their SLI), costs and intensity, by default every SLI of the objectives, every cost and
-    the intensity if a treatment recorded one. A cost is drawn as a rate, such as watts for an energy in joules.
+    the intensity of experiment.carbon if the runs replayed one. A cost is drawn as a rate, such as watts for an energy in joules.
 
     columns splits the runs: "variant", a factor or factors, or "" for one column with all runs. By default every
     variant up to six gets a column, and with more the factor with the most levels does. hue colors the runs inside

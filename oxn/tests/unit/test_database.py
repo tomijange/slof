@@ -190,7 +190,7 @@ class DatabaseTest(unittest.TestCase):
         intensity = intensity_records(self.database.engine, self.run_id)
         self.assertEqual(intensity.values.tolist(), [[10.0, 320.0], [70.0, 180.0]])
 
-    def test_runs_from_before_the_carbon_section_read_the_intensity_of_their_treatment(self):
+    def test_only_carbon_records_give_the_intensity_of_a_run(self):
         self.database.write_treatments(
             self.run_id,
             [{"name": "carbon", "action": "carbon_autoscale", "stage": "load", "params": {}, "started_at": 1.0}],
@@ -199,8 +199,8 @@ class DatabaseTest(unittest.TestCase):
             {"timestamp": [5.0, 5.0, 1.0], "target": ["a", "b", "a"], "intensity": [180.0, 180.0, 320.0]}
         )
         self.database.write_treatment_records(self.run_id, "carbon", records)
-        intensity = intensity_records(self.database.engine, self.run_id)
-        self.assertEqual(intensity.values.tolist(), [[1.0, 320.0], [5.0, 180.0]])
+        # an intensity in the records of a treatment, as runs from before the carbon section stored it, is not read
+        self.assertTrue(intensity_records(self.database.engine, self.run_id).empty)
 
     def test_container_logs_of_completed_and_failed_runs(self):
         failed = self.database.start_run(self.experiment, number=2, repetition=1, variant="a=2", factors={"a": 2})
