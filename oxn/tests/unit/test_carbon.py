@@ -17,7 +17,7 @@ from oxn.core.validation import validate_syntax
 from oxn.models.carbon import CarbonSchedule
 from oxn.models.treatment_spec import TreatmentDescription
 from oxn.tests.unit.spec_mocks import experiment_spec_mock
-from oxn.treatments.workload.carbon_autoscale import CarbonAutoscaleParams
+from oxn.treatments.workload.carbon_autoscale_params import CarbonAutoscaleParams
 
 CURVE: Dict[str, Any] = {"points": [["0h", 320], ["6h", 180], ["12h", 120], ["18h", 410]], "length": "24h"}
 CARBON: Dict[str, Any] = {"intensity": CURVE, "replay_over": "24m", "evaluate_every": "1m", "bands": [150, 300]}

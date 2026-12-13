@@ -8,7 +8,7 @@
 |---|---|
 | `oxn/cli/` | `main.py` (entry point), `argparser.py`, `installer.py` (`oxn setup`), `plan.py` (`oxn plan`) |
 | `oxn/core/` | `engine.py`, `runner.py`, `validation.py`, `matrix.py`, `schema.py` (`oxn schema`), `context.py` |
-| `oxn/treatments/` | One module per treatment, grouped by what it changes: `fault/` (network faults, killed pods), `workload/` (replicas, resources, image, security context), `telemetry/` (sampling, export and scrape intervals) and `empty.py`. `registry.py` maps actions to treatment classes, and `kubernetes.py` is the base class of Kubernetes-only treatments |
+| `oxn/treatments/` | One module per treatment, grouped by what it changes: `fault/` (network faults, killed pods), `workload/` (replicas, resources, image, security context), `telemetry/` (sampling, export and scrape intervals) and `empty.py`. `registry.py` maps actions to treatment classes, and `kubernetes.py` is the base class of Kubernetes-only treatments. `carbon_autoscale_params.py` holds the params of `carbon_autoscale`, which are larger than the treatment itself |
 | `oxn/orchestration/` | `kubernetes_orchestrator.py` (the orchestrator), and what it uses: `config_reloader.py` (reload a config file in running pods), `kubernetes_resources.py` (resource patches and in-place resizes), `kubernetes_autoscalers.py` (HorizontalPodAutoscalers), `kubernetes_manifests.py` (single objects from a manifest), `kubernetes_objects.py` (typed fields of API objects), `deployment.py`, `cluster_proxy.py` |
 | `oxn/loadgen/` | `locust_kubernetes.py`, which runs Locust in the cluster, and `kubernetes/`, the templates and metrics module of its pods |
 | `oxn/observability/` | `prometheus.py`, `jaeger.py`, `observer.py`, `responses.py`, `dashboard.py` for `--dashboard` |

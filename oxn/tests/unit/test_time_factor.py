@@ -9,7 +9,7 @@ from oxn.core.time_factor import speed_up
 from oxn.core.validation import validate_syntax
 from oxn.tests.unit.spec_mocks import experiment_spec_mock
 from oxn.tests.unit.test_carbon import CARBON
-from oxn.treatments.workload.carbon_autoscale import CarbonAutoscaleParams
+from oxn.treatments.workload.carbon_autoscale_params import CarbonAutoscaleParams
 
 
 class ScaleTimeStringTest(unittest.TestCase):
