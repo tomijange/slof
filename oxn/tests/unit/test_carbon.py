@@ -15,7 +15,7 @@ from oxn.common.utils import merge_patch
 from oxn.core.runner import ExperimentRunner
 from oxn.core.validation import validate_syntax
 from oxn.models.carbon import CarbonSchedule
-from oxn.models.experiment_spec import TreatmentDescription
+from oxn.models.treatment_spec import TreatmentDescription
 from oxn.tests.unit.spec_mocks import experiment_spec_mock
 from oxn.treatments.workload.carbon_autoscale import CarbonAutoscaleParams
 

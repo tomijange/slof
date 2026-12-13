@@ -12,7 +12,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from slof.evaluation import ExperimentResults
-from slof.evaluation.results import ObjectiveInfo
+from slof.evaluation.objectives import ObjectiveInfo
 from slof.ui.data import band_segments
 from slof.views import GRID, OTHER, REFERENCE, TEXT, colors, default_hue, series, variant_label
 

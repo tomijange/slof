@@ -14,7 +14,8 @@ factor in every band. Deployment and orchestration timeouts stay too.
 from typing import Optional
 
 from oxn.common.utils import scale_time_string
-from oxn.models.experiment_spec import ExperimentSpec, TreatmentDescription
+from oxn.models.experiment_spec import ExperimentSpec
+from oxn.models.treatment_spec import TreatmentDescription
 
 
 def _scale_optional(value: Optional[str], factor: float) -> Optional[str]:

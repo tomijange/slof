@@ -16,7 +16,8 @@ from oxn.models.workload import (
     WorkloadInstance,
     WorkloadSelector,
 )
-from oxn.orchestration.kubernetes_orchestrator import MANAGED_BY, PROMETHEUS, KubernetesOrchestrator
+from oxn.orchestration.kubernetes_autoscalers import MANAGED_BY
+from oxn.orchestration.kubernetes_orchestrator import PROMETHEUS, KubernetesOrchestrator
 from oxn.steering.steering_controller import SIDECAR_CONTAINER_NAME, SteeringController
 from oxn.tests.unit.spec_mocks import kubernetes_experiment
 from oxn.treatments.empty import EmptyKubernetesTreatment

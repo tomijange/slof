@@ -1,28 +1,25 @@
 """
 Purpose: Defines the typed model of an experiment specification.
 Functionality: Mirrors the structure of the experiment YAML files and validates them while parsing, so the rest of oxn
-    works on attributes instead of nested dicts.
+    works on attributes instead of nested dicts. The deployment section is in deployment_spec.py, a treatment in
+    treatment_spec.py.
 Connection: Built by validation.py and handed by the Engine to the orchestrators, load generators, runner and observer.
 """
 
-import json
-from typing import Annotated, Any, Callable, Dict, List, Literal, Optional, Protocol, Union
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
-import pydantic
 from pydantic import (
-    BaseModel,
     BeforeValidator,
-    ConfigDict,
     Field,
     PrivateAttr,
-    SerializeAsAny,
     ValidationInfo,
     field_validator,
     model_validator,
 )
 
-from oxn.common.utils import merge_patch, time_string_to_seconds
 from oxn.models.carbon import CarbonSchedule
+from oxn.models.deployment_spec import DeploymentDescription, has_pinned_tag
+from oxn.models.spec_model import SpecModel, flatten_entry
 from oxn.models.treatment_params import (  # noqa: F401, SPEC_DIR_CONTEXT_KEY is part of this module's interface
     SPEC_DIR_CONTEXT_KEY,
     TimeString,
@@ -30,34 +27,9 @@ from oxn.models.treatment_params import (  # noqa: F401, SPEC_DIR_CONTEXT_KEY is
     UncheckedParams,
     resolve_spec_path,
 )
+from oxn.models.treatment_spec import TreatmentDescription
 from slof.evaluation.config import EvaluationConfig, cost_response_name
 from slof.openslo import OpenSloError, SloSet, load_documents, sli_response_name
-
-DEFAULT_TIMEOUT = "15m"
-"""Default time to wait for a single deployment step"""
-
-
-def _flatten_entry(key_field: str) -> Callable[[Any], Any]:
-    """Build a validator that turns a `- key: {...}` list entry of the spec into `{key_field: key, ...}`"""
-
-    def flatten(entry: Any) -> Any:
-        if not isinstance(entry, dict):
-            return entry
-        if len(entry) != 1:
-            raise ValueError(f"Expected a single key, got {list(entry)}")
-        key, description = next(iter(entry.items()))
-        if not isinstance(description, dict) or key_field in description:
-            raise ValueError(f"Expected a mapping without the key {key_field} below {key}")
-        return {key_field: key, **description}
-
-    return flatten
-
-
-class SpecModel(BaseModel):
-    """Base class of all spec sections. Unknown keys are errors, so typos don't get silently ignored."""
-
-    # the docstrings of fields become their descriptions in the JSON schema
-    model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
 
 
 class ServiceReference(SpecModel):
@@ -110,379 +82,8 @@ class TraceResponseDescription(SpecModel):
 ResponseDescription = Annotated[
     Union[MetricResponseDescription, TraceResponseDescription],
     Field(discriminator="type"),
-    BeforeValidator(_flatten_entry("name")),
+    BeforeValidator(flatten_entry("name")),
 ]
-
-
-class TreatmentCatalog(Protocol):
-    """
-    What the spec needs to know about treatments to validate them, see oxn.treatments.registry.TreatmentRegistry
-
-    Passed as the validation context key TREATMENTS_CONTEXT_KEY. Without it, actions are not checked and params stay
-    UncheckedParams.
-    """
-
-    @property
-    def actions(self) -> List[str]: ...
-
-    def params_model(self, action: str) -> type[TreatmentParams]: ...
-
-    def follows_carbon(self, action: str) -> bool: ...
-
-    def check_bands(self, action: str, bands: List[TreatmentParams]) -> None: ...
-
-
-TREATMENTS_CONTEXT_KEY = "treatments"
-"""Key of the TreatmentCatalog in the validation context of ExperimentSpec.model_validate"""
-
-
-def _treatment_catalog(info: ValidationInfo) -> Optional[TreatmentCatalog]:
-    return (info.context or {}).get(TREATMENTS_CONTEXT_KEY)
-
-
-def _describe_errors(error: pydantic.ValidationError) -> str:
-    """Flatten the errors of a nested model, which pydantic only reports as one value error of the outer model"""
-    return "; ".join(
-        f"{'.'.join(str(part) for part in detail['loc']) or 'params'}: {detail['msg'].removeprefix('Value error, ')}"
-        for detail in error.errors()
-    )
-
-
-TreatmentStage = Literal["setup", "load"]
-"""When a treatment is applied, see TreatmentDescription.stage"""
-
-
-class TreatmentDescription(SpecModel):
-    """
-    A treatment
-
-    The action selects the treatment class, whose params model validates the params while the spec is parsed. stage,
-    wait and duration say when the runner applies and cleans it:
-
-        treatments:
-          - delay_treatment:
-              action: delay
-              wait: 2m
-              duration: 10m
-              params: {namespace: system-under-evaluation, label_selector: app.kubernetes.io/name,
-                       label: recommendation, interface: eth0, delay_time: 45ms}
-    """
-
-    name: str
-    action: str
-    stage: TreatmentStage = "load"
-    """setup: applied in the order of the spec after the deploy and before the load, and kept until the load ends.
-    load: applied in the order of the spec while the load runs, each one after the previous one is done"""
-    wait: Optional[TimeString] = None
-    """Load stage only. How long to wait before the treatment, after the previous load treatment is done"""
-    duration: Optional[TimeString] = None
-    """Load stage only. How long the treatment stays in place before it is cleaned and the next one starts. Without
-    it, the next one starts right away and the treatment stays until the load ends"""
-    params: SerializeAsAny[TreatmentParams] = Field(default_factory=dict, validate_default=True)
-    """The params as the model of the treatment class, UncheckedParams if treatments are not checked"""
-    bands: Optional[List[SerializeAsAny[TreatmentParams]]] = None
-    """One entry per band of experiment.carbon, in its order: a patch of params for that band, {} for params as they
-    are. Mappings merge, null removes a key, lists replace. The treatment then follows the carbon curve: it is applied
-    when the replay starts, gets the params of each band as the band changes, and is cleaned when the replay ends.
-    Only treatments that can change their params while in place take bands. Read back, each entry is the params of
-    its band"""
-
-    @model_validator(mode="before")
-    @classmethod
-    def _bands_patch_the_params(cls, data: Any) -> Any:
-        """Turn every band's patch into the whole params of that band, before they are validated"""
-        if not isinstance(data, dict) or not isinstance(data.get("bands"), list):
-            return data
-        base = data.get("params", {})
-        if not isinstance(base, dict):
-            return data
-        return {
-            **data,
-            "bands": [merge_patch(base, patch) if isinstance(patch, dict) else patch for patch in data["bands"]],
-        }
-
-    def params_in_band(self, band: int) -> TreatmentParams:
-        """The params the treatment runs with in a band, its params if it has no bands"""
-        return self.bands[band] if self.bands is not None else self.params
-
-    @property
-    def wait_seconds(self) -> float:
-        return time_string_to_seconds(self.wait) if self.wait is not None else 0.0
-
-    @property
-    def duration_seconds(self) -> Optional[float]:
-        return time_string_to_seconds(self.duration) if self.duration is not None else None
-
-    @model_validator(mode="after")
-    def _timing_only_under_load(self) -> "TreatmentDescription":
-        if self.stage == "setup" and (self.wait is not None or self.duration is not None):
-            raise ValueError(
-                "wait and duration only apply to the load stage, a setup treatment stays until the load ends"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def _bands_only_under_load(self) -> "TreatmentDescription":
-        if self.bands is None:
-            return self
-        if self.stage != "load" or self.wait is not None or self.duration is not None:
-            raise ValueError(
-                "a treatment with bands needs stage: load and no wait or duration, the replay of experiment.carbon "
-                "decides when it starts and ends"
-            )
-        return self
-
-    @field_validator("action")
-    @classmethod
-    def _known_action(cls, action: str, info: ValidationInfo) -> str:
-        catalog = _treatment_catalog(info)
-        if catalog is not None and action not in catalog.actions:
-            raise ValueError(f"Unknown action {action}, expected one of {', '.join(sorted(catalog.actions))}")
-        return action
-
-    @field_validator("params", mode="before")
-    @classmethod
-    def _params_of_action(cls, params: Any, info: ValidationInfo) -> Any:
-        if isinstance(params, TreatmentParams):
-            return params
-        catalog = _treatment_catalog(info)
-        action = info.data.get("action")
-        # without a valid action, the action field already reports the error
-        model = catalog.params_model(action) if catalog is not None and action is not None else UncheckedParams
-        if model is not UncheckedParams and isinstance(params, dict) and "duration" in params:
-            if "duration" not in model.model_fields:
-                raise ValueError("duration moved from params to the treatment, next to action")
-        try:
-            # the context gives params the folder of the spec, for paths relative to it
-            return model.model_validate(params, context=info.context)
-        except pydantic.ValidationError as e:
-            raise ValueError(_describe_errors(e))
-
-    @field_validator("bands", mode="before")
-    @classmethod
-    def _bands_of_action(cls, bands: Any, info: ValidationInfo) -> Any:
-        if bands is None:
-            return None
-        if not isinstance(bands, list) or not bands:
-            raise ValueError("Expected a list with one entry per band of experiment.carbon")
-        catalog = _treatment_catalog(info)
-        action = info.data.get("action")
-        if catalog is None or action is None:
-            return [UncheckedParams.model_validate(band) if isinstance(band, dict) else band for band in bands]
-        if not catalog.follows_carbon(action):
-            raise ValueError(f"{action} cannot follow the carbon curve, it cannot change its params while in place")
-        model = catalog.params_model(action)
-        result = []
-        for i, band in enumerate(bands):
-            if isinstance(band, TreatmentParams):
-                result.append(band)
-                continue
-            try:
-                result.append(model.model_validate(band, context=info.context))
-            except pydantic.ValidationError as e:
-                raise ValueError(f"band {i}: {_describe_errors(e)}")
-        catalog.check_bands(action, result)
-        return result
-
-
-class HelmRelease(SpecModel):
-    """A helm chart installed as one deployment step"""
-
-    kind: Literal["helm"] = "helm"
-    release: str
-    chart: str
-    namespace: str
-    repo: Optional[str] = None
-    version: Optional[str] = None
-    values: List[str] = Field(default_factory=list)
-    set: Dict[str, Any] = Field(default_factory=dict)
-    """Individual value overrides, applied after all values files"""
-    timeout: str = DEFAULT_TIMEOUT
-
-    @field_validator("values")
-    @classmethod
-    def _values_next_to_the_spec(cls, values: List[str], info: ValidationInfo) -> List[str]:
-        return [resolve_spec_path(path, info) for path in values]
-
-    def install_command(self) -> List[str]:
-        command = ["helm", "upgrade", "--install", self.release, self.chart]
-        if self.repo:
-            command += ["--repo", self.repo]
-        if self.version:
-            command += ["--version", self.version]
-        command += ["--namespace", self.namespace, "--create-namespace"]
-        for path in self.values:
-            command += ["--values", path]
-        for key, value in self.set.items():
-            command += ["--set-json", f"{key}={json.dumps(value)}"]
-        command += ["--wait", "--timeout", self.timeout]
-        return command
-
-    def status_command(self) -> List[str]:
-        return ["helm", "status", self.release, "--namespace", self.namespace]
-
-    def uninstall_command(self) -> List[str]:
-        return ["helm", "uninstall", self.release, "--namespace", self.namespace, "--wait", "--timeout", self.timeout]
-
-    def __str__(self):
-        return f"helm release {self.namespace}/{self.release}"
-
-
-class Manifests(SpecModel):
-    """Plain kubernetes manifests applied with kubectl as one deployment step"""
-
-    kind: Literal["manifests"] = "manifests"
-    paths: List[str]
-    namespace: Optional[str] = None
-    wait_for: List[str] = Field(default_factory=list)
-    """Resources like deployment/elasticsearch whose rollout must finish before the next step starts"""
-    timeout: str = DEFAULT_TIMEOUT
-
-    @field_validator("paths")
-    @classmethod
-    def _paths_next_to_the_spec(cls, paths: List[str], info: ValidationInfo) -> List[str]:
-        return [resolve_spec_path(path, info) for path in paths]
-
-    def _namespace_args(self) -> List[str]:
-        return ["--namespace", self.namespace] if self.namespace else []
-
-    def apply_commands(self) -> List[List[str]]:
-        return [["kubectl", "apply", *self._namespace_args(), "-f", path] for path in self.paths]
-
-    def wait_commands(self) -> List[List[str]]:
-        return [
-            ["kubectl", "rollout", "status", *self._namespace_args(), resource, f"--timeout={self.timeout}"]
-            for resource in self.wait_for
-        ]
-
-    def delete_commands(self) -> List[List[str]]:
-        return [
-            ["kubectl", "delete", *self._namespace_args(), "-f", path, "--ignore-not-found", "--wait"]
-            for path in reversed(self.paths)
-        ]
-
-    def __str__(self):
-        return f"manifests {', '.join(self.paths)}"
-
-
-def _has_pinned_tag(name: str) -> bool:
-    """True if an image reference ends in a tag other than latest, or a digest"""
-    last = name.rsplit("/", 1)[-1]
-    if "@" in last:
-        return True
-    return ":" in last and last.rsplit(":", 1)[1] not in ("", "latest")
-
-
-class ImageBuild(SpecModel):
-    """
-    A container image built with docker buildx and made available to the cluster, as one deployment step
-
-    The step only builds and delivers the image. A treatment such as deployment_image, or the values of a Helm step,
-    makes pods use it.
-    """
-
-    kind: Literal["image"] = "image"
-    name: str
-    """The image reference the pods use, with a tag other than latest, like ghcr.io/me/recommendation-rust:0.1.0"""
-    context: str
-    """The folder to build"""
-    dockerfile: Optional[str] = None
-    """The Dockerfile, by default the Dockerfile in context"""
-    build_args: Dict[str, str] = Field(default_factory=dict)
-    delivery: Literal["push", "import"] = "push"
-    """push: push the image to the registry in name, the nodes pull it from there. import: import it into the
-    containerd of every node through a short-lived privileged pod, without a registry"""
-    platforms: List[str] = Field(default_factory=list)
-    """For push, the platforms to build, like linux/amd64. By default, and always for import, the ones of the nodes"""
-
-    @field_validator("context", "dockerfile")
-    @classmethod
-    def _paths_next_to_the_spec(cls, path: Optional[str], info: ValidationInfo) -> Optional[str]:
-        return None if path is None else resolve_spec_path(path, info)
-
-    @field_validator("name")
-    @classmethod
-    def _pinned(cls, name: str) -> str:
-        # Kubernetes pulls latest images on every start, which fails for imported images and is not reproducible
-        if not _has_pinned_tag(name):
-            raise ValueError(f"Expected an image with a tag other than latest, like {name.split(':')[0]}:0.1.0")
-        return name
-
-    @field_validator("platforms")
-    @classmethod
-    def _platforms_only_for_push(cls, platforms: List[str], info: ValidationInfo) -> List[str]:
-        if platforms and info.data.get("delivery") == "import":
-            raise ValueError("An imported image is built for the platform of each node, leave out platforms")
-        return platforms
-
-    def build_command(self, platforms: List[str], output: str) -> List[str]:
-        command = ["docker", "buildx", "build", "--platform", ",".join(platforms), "--tag", self.name]
-        if self.dockerfile:
-            command += ["--file", self.dockerfile]
-        for key, value in self.build_args.items():
-            command += ["--build-arg", f"{key}={value}"]
-        return command + ["--output", output, self.context]
-
-    def push_command(self, platforms: List[str]) -> List[str]:
-        """Build for the platforms and push to the registry in name"""
-        return self.build_command(platforms, "type=registry")
-
-    def archive_command(self, platform: str, path: str) -> List[str]:
-        """Build for one platform into an image archive at path, which ctr images import reads"""
-        return self.build_command([platform], f"type=docker,dest={path}")
-
-    def __str__(self):
-        return f"image {self.name}"
-
-
-DeploymentStep = Annotated[
-    Union[HelmRelease, Manifests, ImageBuild],
-    Field(discriminator="kind"),
-    BeforeValidator(_flatten_entry("kind")),
-]
-
-
-class Namespace(SpecModel):
-    """A namespace owned by the experiment, deleted on teardown"""
-
-    name: str
-    labels: Dict[str, str] = Field(default_factory=dict)
-
-
-class DeploymentDescription(SpecModel):
-    """
-    The deployment section: Helm releases, plain manifests and images that make up the SUE and its observability stack
-
-    The section looks like this (see experiments/ for complete examples):
-
-        deployment:
-          namespaces:
-            - name: system-under-evaluation
-              labels: {istio-injection: enabled}
-          steps:
-            - helm:
-                release: astronomy-shop
-                chart: opentelemetry-demo
-                repo: https://open-telemetry.github.io/opentelemetry-helm-charts
-                version: 0.42.6
-                namespace: system-under-evaluation
-                values: [../deployments/values/values_opentelemetry_demo.yaml]
-                set: {components.recommendation.resources.limits.cpu: 500m}
-            - manifests:
-                paths: [../k8s/elasticsearch/]
-                namespace: system-under-evaluation
-                wait_for: [deployment/elasticsearch]
-            - image:
-                name: slof.local/recommendation-rust:0.1.0
-                context: images/recommendation-rust
-                delivery: import
-
-    Relative paths are resolved against the folder of the spec file, like the other paths in an experiment spec.
-    """
-
-    namespaces: List[Namespace] = Field(default_factory=list)
-    steps: List[DeploymentStep]
-    """The ordered deployment steps"""
 
 
 class Sue(SpecModel):
@@ -537,7 +138,7 @@ class Loadgen(SpecModel):
     @classmethod
     def _pinned_image(cls, image: Optional[str]) -> Optional[str]:
         # Kubernetes pulls latest images on every start, which fails for imported images and is not reproducible
-        if image is not None and not _has_pinned_tag(image):
+        if image is not None and not has_pinned_tag(image):
             raise ValueError(f"Expected an image with a tag other than latest, like {image.split(':')[0]}:0.1.0")
         return image
 
@@ -637,7 +238,7 @@ class Experiment(SpecModel):
     services: Optional[Services] = None
     responses: List[ResponseDescription] = Field(default_factory=list)
     """What to record. oxn adds a response for every query of an SLI in slos and of a cost in evaluation"""
-    treatments: List[Annotated[TreatmentDescription, BeforeValidator(_flatten_entry("name"))]] = Field(
+    treatments: List[Annotated[TreatmentDescription, BeforeValidator(flatten_entry("name"))]] = Field(
         default_factory=list
     )
     deployment: Optional[DeploymentDescription] = None

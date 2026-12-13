@@ -12,7 +12,7 @@ The last slice may be shorter than timeSliceWindow. Slices without data are left
 
 import operator
 from dataclasses import dataclass
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -21,6 +21,27 @@ from slof.evaluation.indicators import SliData
 from slof.openslo import BudgetingMethod, Objective, Operator
 
 OPERATORS: Dict[Operator, Callable] = {"lt": operator.lt, "lte": operator.le, "gt": operator.gt, "gte": operator.ge}
+
+
+@dataclass(frozen=True)
+class ObjectiveInfo:
+    """One objective of one SLO, and the column it gets in attainment and summary"""
+
+    slo: str
+    index: int
+    column: str
+    """The SLO's name, or <slo>#<n> for the n-th objective of an SLO with several"""
+    label: str
+    sli: str
+    kind: Literal["ratio", "threshold"]
+    budgeting_method: BudgetingMethod
+    op: Optional[Operator]
+    value: Optional[float]
+    """The threshold of a thresholdMetric"""
+    target: float
+    objective: Objective
+    slice_seconds: Optional[float]
+    """The time slices on the run's timeline, which --time-factor sped up"""
 
 
 @dataclass

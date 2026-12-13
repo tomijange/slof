@@ -13,8 +13,9 @@ slof evaluate writes.
 
 from slof.evaluation.config import Cost, EvaluationConfig, Window
 from slof.evaluation.data import EvaluationError
+from slof.evaluation.objectives import ObjectiveInfo
 from slof.evaluation.optimize import pareto
-from slof.evaluation.results import DEFAULT_MARGIN, ExperimentResults, ObjectiveInfo, experiments, load, logs
+from slof.evaluation.results import DEFAULT_MARGIN, ExperimentResults, experiments, load, logs
 
 __all__ = [
     "DEFAULT_MARGIN",

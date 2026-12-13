@@ -11,10 +11,10 @@ import logging
 from typing import Dict, Iterable, List
 
 from oxn.common.errors import OxnException
-from oxn.models.experiment_spec import TreatmentDescription
 from oxn.models.orchestrator import Orchestrator
 from oxn.models.treatment import Treatment
 from oxn.models.treatment_params import TreatmentParams
+from oxn.models.treatment_spec import TreatmentDescription
 from oxn.treatments.empty import EmptyKubernetesTreatment, EmptyTreatment
 from oxn.treatments.fault import (
     KillTreatment,
@@ -62,7 +62,7 @@ class TreatmentRegistry:
     """
     The treatments an experiment can use, by action
 
-    Implements oxn.models.experiment_spec.TreatmentCatalog, so passing it to the spec validation checks the action and
+    Implements oxn.models.treatment_spec.TreatmentCatalog, so passing it to the spec validation checks the action and
     params of every treatment while the spec is parsed.
     """
 

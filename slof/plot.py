@@ -26,7 +26,8 @@ from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
 from slof.evaluation.data import EvaluationError
-from slof.evaluation.results import ExperimentResults, ObjectiveInfo
+from slof.evaluation.objectives import ObjectiveInfo
+from slof.evaluation.results import ExperimentResults
 from slof.views import (
     GRID,
     OTHER,

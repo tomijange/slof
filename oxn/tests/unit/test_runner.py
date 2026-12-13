@@ -2,8 +2,8 @@ import unittest
 from unittest import mock
 
 from oxn.core.runner import ExperimentRunner
-from oxn.models.experiment_spec import TreatmentDescription
 from oxn.models.treatment import Treatment
+from oxn.models.treatment_spec import TreatmentDescription
 from oxn.treatments import fault, telemetry, workload
 from oxn.treatments.registry import TreatmentRegistry
 

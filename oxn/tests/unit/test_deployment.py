@@ -18,7 +18,8 @@ from oxn.core.validation import (
     read_experiment_specification,
     validate_syntax,
 )
-from oxn.models.experiment_spec import ContainerLogs, DeploymentDescription, HelmRelease, ImageBuild
+from oxn.models.deployment_spec import DeploymentDescription, HelmRelease, ImageBuild
+from oxn.models.experiment_spec import ContainerLogs
 from oxn.models.workload import WorkloadSelector
 from oxn.orchestration.deployment import Deployment
 from oxn.tests.unit.spec_mocks import mock_database

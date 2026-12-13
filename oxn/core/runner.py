@@ -16,9 +16,10 @@ from oxn.common.errors import OxnException
 from oxn.common.utils import utc_timestamp
 from oxn.core.matrix import Variant
 from oxn.models.carbon import clock
-from oxn.models.experiment_spec import ExperimentSpec, TreatmentDescription, TreatmentStage
+from oxn.models.experiment_spec import ExperimentSpec
 from oxn.models.orchestrator import Orchestrator
 from oxn.models.treatment import Treatment
+from oxn.models.treatment_spec import TreatmentDescription, TreatmentStage
 from oxn.observability.observer import Observer
 from oxn.treatments.registry import TreatmentRegistry
 

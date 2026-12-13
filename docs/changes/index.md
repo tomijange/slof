@@ -55,6 +55,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 48-sweet-spots-and-days
 49-one-source-for-figures
 50-evaluation-results
+51-smaller-modules
 ```
 
 ## In order
@@ -111,6 +112,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 48 | [Sweet spots and other days](48-sweet-spots-and-days.md) | The trade-off of `slof ui` shows what every variant saves against a chosen variant and marks the knee of the front and the cheapest variant that meets the target. `with_curve` weighs the carbon of runs that did not follow the bands with another replayed day, and the UI picks the day |
 | 49 | [One source for the figures](49-one-source-for-figures.md) | `slof.views` holds the names, colors, timeline rows and trade-off frame of an experiment without a plotting library. `slof.plot` and `slof ui` both draw from it, so they show the same fronts, and `slof ui` no longer loads matplotlib |
 | 50 | [Evaluation results without side effects](50-evaluation-results.md) | Every query of the evaluation is in `data.py`, `warnings` is the same whatever was read first, `with_curve` passes its curve to the new results, and an experiment without evaluated runs gives empty summaries instead of a `KeyError` |
+| 51 | [Smaller modules](51-smaller-modules.md) | The config reloader, resources, autoscalers and manifests leave the Kubernetes orchestrator, the deployment and treatment sections leave the spec model, the summary and refinement leave the results of an evaluation, and the page of `slof ui` leaves its callbacks |
 
 ## GOXN and now
 
@@ -192,6 +194,7 @@ What the changes so far leave open:
 | Logs of pods that are gone when a run ends, lines Kubernetes already rotated away, and the logs of interrupted runs are not stored. | [42](42-container-logs.md#known-limitations) |
 | The figures of `slof.plot` do not mark the sweet spots or compare to a baseline, which `slof ui` does from the same frame. | [49](49-one-source-for-figures.md#known-limitations) |
 | Reading `warnings` reads the samples of every SLI and cost of the experiment. | [50](50-evaluation-results.md#known-limitations) |
+| `ExperimentResults` is still the largest module of `slof`, and the orchestrator keeps the GOXN API of Kubernetes-only treatments. | [51](51-smaller-modules.md#known-limitations) |
 | `slof ui` loads an experiment once per server, computes costs per request, cannot split the trade-off by a replayed day that is only part of a level's name, and serves without a login. | [43](43-slof-ui.md#known-limitations) |
 
 ## Writing a change page

@@ -14,12 +14,8 @@ from oxn.common.errors import OrchestratorException, OrchestratorResourceNotFoun
 from oxn.core.validation import validate_syntax
 from oxn.models.orchestrator import Orchestrator
 from oxn.models.workload import WorkloadInstance, WorkloadSelector
-from oxn.orchestration.kubernetes_orchestrator import (
-    RELOADER_CONTAINER,
-    KubernetesOrchestrator,
-    config_digest,
-    reloader_state,
-)
+from oxn.orchestration.config_reloader import RELOADER_CONTAINER, config_digest, reloader_state
+from oxn.orchestration.kubernetes_orchestrator import KubernetesOrchestrator
 from oxn.tests.unit.spec_mocks import experiment_spec_mock
 from oxn.tests.unit.test_carbon import CARBON
 from oxn.treatments.telemetry.collector_config import CollectorConfigParams, CollectorConfigTreatment
@@ -249,7 +245,7 @@ class KubernetesConfigFileTest(unittest.TestCase):
         self.orchestrator.kube_client = self.core
         self.logs: Dict[str, Any] = {}
         self.core.read_namespaced_pod_log.side_effect = lambda pod, namespace, container, **_: self._log(pod)
-        sleep = mock.patch("oxn.orchestration.kubernetes_orchestrator.time.sleep")
+        sleep = mock.patch("oxn.orchestration.config_reloader.time.sleep")
         sleep.start()
         self.addCleanup(sleep.stop)
 
@@ -354,7 +350,7 @@ class KubernetesConfigFileTest(unittest.TestCase):
 
         self.logs["otel-0"] = f"reloaded {digest}\nreloaded abc\n"
         with (
-            mock.patch("oxn.orchestration.kubernetes_orchestrator.time.monotonic", side_effect=[0, 0, 10]),
+            mock.patch("oxn.orchestration.config_reloader.time.monotonic", side_effect=[0, 0, 10]),
             self.assertRaises(OrchestratorException) as raised,
         ):
             self.orchestrator.wait_for_config_reload(COLLECTOR, REDUCED_TEXT, "the change", timeout=5)

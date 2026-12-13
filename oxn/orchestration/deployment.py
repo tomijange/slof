@@ -19,7 +19,8 @@ from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 
 from oxn.common.errors import DeploymentException, OxnException
-from oxn.models.experiment_spec import DeploymentDescription, DeploymentStep, ExperimentSpec, HelmRelease, ImageBuild
+from oxn.models.deployment_spec import DeploymentDescription, DeploymentStep, HelmRelease, ImageBuild
+from oxn.models.experiment_spec import ExperimentSpec
 
 logger = logging.getLogger(__name__)
 

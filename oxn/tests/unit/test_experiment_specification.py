@@ -13,10 +13,9 @@ from oxn.common.settings import LOCUST_IMAGE
 from oxn.core.runner import ExperimentRunner
 from oxn.core.validation import SemanticValidator, load_variants, validate_syntax
 from oxn.loadgen.locust_kubernetes import METRICS_FILE, LocustKubernetesLoadgenerator
+from oxn.models.deployment_spec import HelmRelease, Manifests
 from oxn.models.experiment_spec import (
     ExperimentSpec,
-    HelmRelease,
-    Manifests,
     MetricResponseDescription,
     ServiceReference,
     TraceResponseDescription,

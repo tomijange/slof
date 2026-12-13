@@ -1,6 +1,6 @@
 # Deployments
 
-The `deployment` section of an experiment spec describes the SUE and its observability stack as an ordered list of Helm releases, manifest folders and images to build. `oxn` applies it around every experiment run, so each run starts from a clean cluster. It is defined by `DeploymentDescription`, part of the experiment spec model in `oxn/models/experiment_spec.py`.
+The `deployment` section of an experiment spec describes the SUE and its observability stack as an ordered list of Helm releases, manifest folders and images to build. `oxn` applies it around every experiment run, so each run starts from a clean cluster. It is defined by `DeploymentDescription` in `oxn/models/deployment_spec.py`, part of the experiment spec model.
 
 ## Shipped setups
 

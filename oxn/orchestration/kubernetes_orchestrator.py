@@ -7,11 +7,9 @@ Functionality: Implements oxn.models.orchestrator.Orchestrator with the Kubernet
 Connection: Created by the engine for experiment.orchestrator: kubernetes.
 """
 
-import hashlib
 import logging
 import time
-from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 import yaml
@@ -19,7 +17,6 @@ from kubernetes import client, config
 from kubernetes.client.exceptions import ApiException
 from kubernetes.client.models.v1_deployment import V1Deployment
 from kubernetes.client.models.v1_pod import V1Pod
-from kubernetes.utils import parse_quantity
 from urllib3.util import Retry
 
 from oxn.common.errors import OrchestratorException, OrchestratorResourceNotFoundException, OxnException
@@ -33,6 +30,12 @@ from oxn.models.workload import (
     ContainerResources,
     WorkloadInstance,
     WorkloadSelector,
+)
+from oxn.orchestration import (
+    config_reloader,
+    kubernetes_autoscalers,
+    kubernetes_manifests,
+    kubernetes_resources,
 )
 from oxn.orchestration.cluster_proxy import ClusterProxy
 from oxn.orchestration.deployment import Deployment
@@ -52,110 +55,6 @@ OTEL_COLLECTOR = WorkloadSelector(
     namespace=SUE_NAMESPACE, label_selector="app.kubernetes.io/name", label="opentelemetry-collector"
 )
 """The SUE's OpenTelemetry collector, whose ConfigMap the sampling values are written to"""
-
-
-MANAGED_BY = {"app.kubernetes.io/managed-by": "oxn"}
-"""The label of objects oxn creates, such as the HorizontalPodAutoscalers of set_autoscaler"""
-
-RELOADER_CONTAINER = "slof-config-reloader"
-"""The ephemeral container watch_config_file adds to a pod, which signals its process when its config changes"""
-RELOADER_IMAGE = "busybox:1.37"
-RELOADER_MOUNT = "/slof-config"
-RELOADER_SCRIPT = """\
-f="$CONFIG_FILE"
-if [ ! -f "$f" ]; then
-  echo "missing $f"
-  exit 1
-fi
-last=$(md5sum "$f" | cut -d " " -f 1)
-echo "watching $last"
-while true; do
-  sleep 1
-  now=$(md5sum "$f" | cut -d " " -f 1)
-  if [ -n "$now" ] && [ "$now" != "$last" ]; then
-    if kill -HUP 1; then echo "reloaded $now"; else echo "failed $now"; fi
-    last=$now
-  fi
-done
-"""
-"""Prints the MD5 sum of the file it watches, then that of every text it made PID 1 reload, or that the file is missing
-and stops. With targetContainerName, the ephemeral container shares the PID namespace of the container, whose main
-process is PID 1 there"""
-
-
-CONFIG_SETTLE_SECONDS = 5
-"""How long a process has to keep running after it reloaded its config, for wait_for_config_reload"""
-
-
-def config_digest(text: str) -> str:
-    """The MD5 sum of a config text as md5sum prints it for the file Kubernetes writes from a ConfigMap"""
-    return hashlib.md5(text.encode("utf-8")).hexdigest()
-
-
-def config_map_path(volume: client.V1ConfigMapVolumeSource, key: str) -> Optional[str]:
-    """
-    The path of the file of a key in a ConfigMap volume, None if the volume leaves the key out
-
-    Without items, every key is a file of its name. With items, only the keys listed are, at their path, as the
-    OpenTelemetry collector chart mounts key relay as relay.yaml
-    """
-    if not volume.items:
-        return key
-    return next((item.path for item in volume.items if item.key == key), None)
-
-
-def reloader_state(log: str) -> Optional[Tuple[str, str]]:
-    """
-    The last state the reloader printed, None before the first: (watching, reloaded or failed, MD5 sum), or (missing,
-    the path it did not find)
-    """
-    for line in reversed(log.splitlines()):
-        parts = line.split()
-        if len(parts) == 2 and parts[0] in ("watching", "reloaded", "failed", "missing"):
-            return parts[0], parts[1]
-    return None
-
-
-SERVICE_MONITOR = {"group": "monitoring.coreos.com", "version": "v1", "plural": "servicemonitors"}
-"""The API of the ServiceMonitors of the Prometheus operator"""
-
-
-def _resources_patch(
-    current: Optional[client.V1ResourceRequirements], resources: ContainerResources
-) -> Dict[str, Dict[str, Optional[str]]]:
-    """
-    The resources of a strategic merge patch that gives a container exactly these requests and limits, empty if it
-    has them already
-
-    A strategic merge patch merges the requests and limits maps, so null removes what the new ones leave out. Values
-    that are the same quantity, such as 1 and 1000m CPU, count as unchanged.
-    """
-    current = current or client.V1ResourceRequirements()
-    patch: Dict[str, Dict[str, Optional[str]]] = {}
-    for kind, before, after in (
-        ("requests", current.requests or {}, resources.requests),
-        ("limits", current.limits or {}, resources.limits),
-    ):
-        if _same_quantities(before, after):
-            continue
-        values: Dict[str, Optional[str]] = {name: None for name in before if name not in after}
-        values.update(after)
-        patch[kind] = values
-    return patch
-
-
-def _same_quantities(first: Dict[str, str], second: Dict[str, str]) -> bool:
-    """True if two maps of resources hold the same quantities, such as 1 and 1000m CPU"""
-    if set(first) != set(second):
-        return False
-    try:
-        return all(parse_quantity(first[name]) == parse_quantity(second[name]) for name in first)
-    except ValueError:
-        return first == second
-
-
-RESIZE_CONDITIONS = ("PodResizePending", "PodResizeInProgress")
-"""Conditions a pod has while the kubelet has not applied its new resources yet"""
 
 
 class KubernetesOrchestrator(Orchestrator):
@@ -460,152 +359,22 @@ class KubernetesOrchestrator(Orchestrator):
             raise OrchestratorException(
                 message=f"Cannot write ConfigMap {name} in namespace {namespace}", explanation=str(e.reason)
             )
-        logger.info(f"Wrote {key} of ConfigMap {name} in namespace {namespace}, MD5 {config_digest(text)}")
+        logger.info(
+            f"Wrote {key} of ConfigMap {name} in namespace {namespace}, MD5 {config_reloader.config_digest(text)}"
+        )
 
     def watch_config_file(
         self, workload: WorkloadSelector, name: str, key: str, container: Optional[str] = None
     ) -> None:
         pods = self.get_pods(workload.namespace, workload.label_selector, workload.label)
-        if not pods:
-            raise OrchestratorResourceNotFoundException(
-                message=f"No pod with {workload}", explanation="The config file of no pod can be watched"
-            )
-        added = []
-        for pod in pods:
-            pod_name, namespace = name_and_namespace(pod)
-            spec = pod.spec
-            if spec is None:
-                continue
-            if any(c.name == RELOADER_CONTAINER for c in spec.ephemeral_containers or []):
-                logger.info(f"Pod {pod_name} watches its config already")
-                continue
-            volume = next(
-                (v for v in spec.volumes or [] if v.config_map is not None and v.config_map.name == name), None
-            )
-            if volume is None or volume.config_map is None:
-                raise OrchestratorResourceNotFoundException(
-                    message=f"Pod {pod_name} mounts no volume of ConfigMap {name}",
-                    explanation="The reloader watches the file in the volume the container reads it from",
-                )
-            source = volume.config_map
-            target = next((c for c in spec.containers if container is None or c.name == container), None)
-            if target is None:
-                raise OrchestratorResourceNotFoundException(
-                    message=f"Pod {pod_name} with {workload} has no container {container}",
-                    explanation=f"Its containers are {', '.join(c.name for c in spec.containers)}",
-                )
-            mounts = [m for m in target.volume_mounts or [] if m.name == volume.name]
-            if not mounts or any(m.sub_path for m in mounts):
-                raise OrchestratorException(
-                    message=f"Container {target.name} of pod {pod_name} does not mount ConfigMap {name} as a folder",
-                    explanation="Kubernetes updates a ConfigMap in a mounted folder, not in a mount with subPath",
-                )
-            path = config_map_path(source, key)
-            if path is None:
-                raise OrchestratorResourceNotFoundException(
-                    message=f"Pod {pod_name} does not mount key {key} of ConfigMap {name}",
-                    explanation=f"Its volume {volume.name} mounts only the keys "
-                    f"{', '.join(item.key for item in source.items or [])}",
-                )
-            reloader = {
-                "name": RELOADER_CONTAINER,
-                "image": RELOADER_IMAGE,
-                "targetContainerName": target.name,
-                "command": ["sh", "-c", RELOADER_SCRIPT],
-                "env": [{"name": "CONFIG_FILE", "value": f"{RELOADER_MOUNT}/{path}"}],
-                "volumeMounts": [{"name": volume.name, "mountPath": RELOADER_MOUNT, "readOnly": True}],
-            }
-            try:
-                self.kube_client.patch_namespaced_pod_ephemeralcontainers(
-                    pod_name, namespace, body={"spec": {"ephemeralContainers": [reloader]}}
-                )
-            except ApiException as e:
-                raise OrchestratorException(
-                    message=f"Cannot add the config reloader to pod {pod_name}", explanation=str(e.reason)
-                )
-            added.append((pod_name, namespace))
-        deadline = time.monotonic() + 120
-        for pod_name, namespace in added:
-            while (state := self._reloader_state(pod_name, namespace)) is None:
-                if time.monotonic() > deadline:
-                    raise OrchestratorException(
-                        message=f"The config reloader of pod {pod_name} did not start within 120 seconds",
-                        explanation=f"Check the status of its ephemeral container {RELOADER_CONTAINER}, and whether "
-                        f"the node can pull {RELOADER_IMAGE}",
-                    )
-                time.sleep(1)
-            if state[0] == "missing":
-                raise OrchestratorException(
-                    message=f"The config reloader of pod {pod_name} found no file {state[1]}",
-                    explanation=f"It watches the file of key {key} of ConfigMap {name} where the pod's volume mounts "
-                    "it, so the collector would never reload the config",
-                )
-            logger.info(f"Pod {pod_name} watches {key} of ConfigMap {name}")
-
-    def _reloader_state(self, pod: str, namespace: str) -> Optional[Tuple[str, str]]:
-        try:
-            log = self.kube_client.read_namespaced_pod_log(pod, namespace, container=RELOADER_CONTAINER, tail_lines=20)
-        except ApiException:
-            # the container is still starting
-            return None
-        return reloader_state(log)
-
-    def _watching_pods(self, workload: WorkloadSelector) -> List[V1Pod]:
-        """The pods of a workload with the reloader. One started after watch_config_file reads the config at its start"""
-        return [
-            pod
-            for pod in self.get_pods(workload.namespace, workload.label_selector, workload.label)
-            if any(c.name == RELOADER_CONTAINER for c in (pod.spec.ephemeral_containers if pod.spec else None) or [])
-        ]
-
-    @staticmethod
-    def _restarts(pod: V1Pod) -> Dict[str, int]:
-        return {s.name: s.restart_count for s in (pod.status.container_statuses if pod.status else None) or []}
+        config_reloader.watch(self.kube_client, pods, workload, name, key, container)
 
     def wait_for_config_reload(self, workload: WorkloadSelector, text: str, reason: str, timeout: float = 300) -> None:
-        digest = config_digest(text)
-        deadline = time.monotonic() + timeout
-        restarts = {name_and_namespace(pod): self._restarts(pod) for pod in self._watching_pods(workload)}
-        while True:
-            pending = []
-            for pod in self._watching_pods(workload):
-                pod_name, namespace = name_and_namespace(pod)
-                state = self._reloader_state(pod_name, namespace)
-                if state == ("failed", digest):
-                    raise OrchestratorException(
-                        message=f"Pod {pod_name} could not reload its config after {reason}",
-                        explanation=f"Its reloader could not signal the process, see the log of {RELOADER_CONTAINER}",
-                    )
-                if state not in (("reloaded", digest), ("watching", digest)):
-                    pending.append(pod_name)
-            if not pending:
-                break
-            if time.monotonic() > deadline:
-                raise OrchestratorException(
-                    message=f"Pods {', '.join(pending)} did not reload their config within {timeout:.0f} seconds "
-                    f"after {reason}",
-                    explanation="Kubernetes updates mounted ConfigMaps after up to a minute and more, by the sync "
-                    "period of the kubelet",
-                )
-            logger.info(f"Waiting for {len(pending)} pods with {workload} to reload their config after {reason}")
-            time.sleep(2)
-        # a collector stops on a config it cannot load, which the reloader does not see
-        time.sleep(CONFIG_SETTLE_SECONDS)
-        for pod in self._watching_pods(workload):
-            pod_name, namespace = name_and_namespace(pod)
-            before = restarts.get((pod_name, namespace), {})
-            statuses = (pod.status.container_statuses if pod.status else None) or []
-            stopped = [
-                s.name
-                for s in statuses
-                if s.restart_count > before.get(s.name, s.restart_count) or s.state is None or s.state.running is None
-            ]
-            if stopped:
-                raise OrchestratorException(
-                    message=f"Container {', '.join(stopped)} of pod {pod_name} stopped after {reason}",
-                    explanation="The process may not accept the new config, see the logs of the container",
-                )
-        logger.info(f"Pods with {workload} reloaded their config after {reason}")
+        def watching_pods() -> List[V1Pod]:
+            pods = self.get_pods(workload.namespace, workload.label_selector, workload.label)
+            return [pod for pod in pods if config_reloader.is_watching(pod)]
+
+        config_reloader.wait_for_reload(self.kube_client, watching_pods, workload, text, reason, timeout)
 
     def kill_instance(self, instance: WorkloadInstance) -> None:
         self.kill_pod(client.V1Pod(metadata=client.V1ObjectMeta(name=instance.name, namespace=instance.namespace)))
@@ -705,7 +474,7 @@ class KubernetesOrchestrator(Orchestrator):
         deployment = self.get_workload_deployment(workload)
         deployment_name, namespace = name_and_namespace(deployment)
         found = self._container(deployment, container)
-        patch = _resources_patch(found.resources, resources)
+        patch = kubernetes_resources.resources_patch(found.resources, resources)
         if not patch:
             logger.info(f"Resources of container {found.name} of deployment {deployment_name} are already set")
             return
@@ -734,7 +503,7 @@ class KubernetesOrchestrator(Orchestrator):
             found = next((c for c in pod.spec.containers if c.name == container_name), None) if pod.spec else None
             if found is None:
                 continue
-            patch = _resources_patch(found.resources, resources)
+            patch = kubernetes_resources.resources_patch(found.resources, resources)
             if not patch:
                 continue
             body = {"spec": {"containers": [{"name": container_name, "resources": patch}]}}
@@ -767,7 +536,7 @@ class KubernetesOrchestrator(Orchestrator):
         name, _ = name_and_namespace(deployment)
         deadline = time.monotonic() + timeout
         while True:
-            pending = [self._resize_state(pod) for pod in self._running_pods(deployment)]
+            pending = [kubernetes_resources.resize_state(pod) for pod in self._running_pods(deployment)]
             pending = [state for state in pending if state is not None]
             if not pending:
                 break
@@ -787,79 +556,11 @@ class KubernetesOrchestrator(Orchestrator):
             time.sleep(1)
         logger.info(f"Pods of deployment {name} resized after {reason}")
 
-    @staticmethod
-    def _resize_state(pod: V1Pod) -> Optional[Tuple[bool, str]]:
-        """
-        None if a pod runs with the resources of its spec. Otherwise whether its resize failed for good, and why
-
-        The kubelet sets PodResizePending or PodResizeInProgress while it works on a resize, and reports the
-        resources it applied in the status of every container. Right after the patch it may not have seen the resize
-        yet, so the resources of the status are compared to the spec as well.
-        """
-        name, _ = name_and_namespace(pod)
-        for condition in (pod.status.conditions if pod.status else None) or []:
-            if condition.type in RESIZE_CONDITIONS and condition.status == "True":
-                text = f"pod {name}: {condition.type} {condition.reason or ''} {condition.message or ''}".strip()
-                return condition.type == "PodResizePending" and condition.reason == "Infeasible", text
-        statuses = {status.name: status for status in (pod.status.container_statuses if pod.status else None) or []}
-        for container in (pod.spec.containers if pod.spec else None) or []:
-            status = statuses.get(container.name)
-            if status is None or status.resources is None:
-                continue
-            wanted = container.resources or client.V1ResourceRequirements()
-            applied = status.resources
-            # the status lists the requests and limits the kubelet applied, only for cpu and memory
-            for kind, spec_values, status_values in (
-                ("requests", wanted.requests or {}, applied.requests or {}),
-                ("limits", wanted.limits or {}, applied.limits or {}),
-            ):
-                spec_values = {k: v for k, v in spec_values.items() if k in ("cpu", "memory")}
-                status_values = {k: v for k, v in status_values.items() if k in ("cpu", "memory")}
-                if not _same_quantities(spec_values, status_values):
-                    return False, f"pod {name}: container {container.name} still runs with {kind} {status_values}"
-        return None
-
-    def _autoscalers(self, deployment: V1Deployment) -> List[client.V2HorizontalPodAutoscaler]:
-        """The HorizontalPodAutoscalers in the namespace of a deployment that scale it"""
-        name, namespace = name_and_namespace(deployment)
-        try:
-            found = self.autoscaling_client.list_namespaced_horizontal_pod_autoscaler(namespace)
-        except ApiException as e:
-            raise OrchestratorException(
-                message=f"Error while reading the HorizontalPodAutoscalers in namespace {namespace}: {e.body}",
-                explanation=str(e),
-            )
-        return [
-            hpa
-            for hpa in found.items
-            if hpa.spec is not None
-            and hpa.spec.scale_target_ref.kind == "Deployment"
-            and hpa.spec.scale_target_ref.name == name
-        ]
-
     def get_autoscaler(self, workload: WorkloadSelector) -> Optional[AutoscalerSettings]:
-        autoscalers = self._autoscalers(self.get_workload_deployment(workload))
-        if not autoscalers:
-            return None
-        spec = autoscalers[0].spec
-        utilization = None
-        for metric in spec.metrics or []:
-            resource = metric.resource
-            if metric.type == "Resource" and resource is not None and resource.name == "cpu":
-                if resource.target.type == "Utilization":
-                    utilization = resource.target.average_utilization
-        scale_down = spec.behavior.scale_down if spec.behavior is not None else None
-        return AutoscalerSettings(
-            # Kubernetes runs at least one replica if the spec sets no minimum
-            min_replicas=spec.min_replicas if spec.min_replicas is not None else 1,
-            max_replicas=spec.max_replicas,
-            cpu_utilization=utilization,
-            scale_down_stabilization=(
-                float(scale_down.stabilization_window_seconds)
-                if scale_down is not None and scale_down.stabilization_window_seconds is not None
-                else None
-            ),
+        autoscalers = kubernetes_autoscalers.autoscalers_of(
+            self.autoscaling_client, self.get_workload_deployment(workload)
         )
+        return kubernetes_autoscalers.settings_of(autoscalers[0]) if autoscalers else None
 
     def set_autoscaler(self, workload: WorkloadSelector, settings: AutoscalerSettings) -> None:
         """Create or replace a HorizontalPodAutoscaler named after the deployment, labelled as oxn's"""
@@ -870,38 +571,12 @@ class KubernetesOrchestrator(Orchestrator):
                 message=f"The autoscaler of the deployment with {workload} needs a CPU utilization to scale by",
                 explanation="SLOF only creates HorizontalPodAutoscalers that scale by CPU utilization",
             )
-        behavior = None
-        if settings.scale_down_stabilization is not None:
-            behavior = client.V2HorizontalPodAutoscalerBehavior(
-                scale_down=client.V2HPAScalingRules(
-                    stabilization_window_seconds=round(settings.scale_down_stabilization)
-                )
-            )
-        body = client.V2HorizontalPodAutoscaler(
-            api_version="autoscaling/v2",
-            kind="HorizontalPodAutoscaler",
-            metadata=client.V1ObjectMeta(name=name, namespace=namespace, labels=dict(MANAGED_BY)),
-            spec=client.V2HorizontalPodAutoscalerSpec(
-                scale_target_ref=client.V2CrossVersionObjectReference(
-                    api_version="apps/v1", kind="Deployment", name=name
-                ),
-                min_replicas=settings.min_replicas,
-                max_replicas=settings.max_replicas,
-                metrics=[
-                    client.V2MetricSpec(
-                        type="Resource",
-                        resource=client.V2ResourceMetricSource(
-                            name="cpu",
-                            target=client.V2MetricTarget(
-                                type="Utilization", average_utilization=settings.cpu_utilization
-                            ),
-                        ),
-                    )
-                ],
-                behavior=behavior,
-            ),
-        )
-        existing = [str(hpa.metadata.name) for hpa in self._autoscalers(deployment) if hpa.metadata is not None]
+        body = kubernetes_autoscalers.autoscaler_body(name, namespace, settings)
+        existing = [
+            str(hpa.metadata.name)
+            for hpa in kubernetes_autoscalers.autoscalers_of(self.autoscaling_client, deployment)
+            if hpa.metadata is not None
+        ]
         if any(other != name for other in existing):
             raise OrchestratorException(
                 message=f"The deployment with {workload} already has a HorizontalPodAutoscaler: {', '.join(existing)}",
@@ -925,9 +600,13 @@ class KubernetesOrchestrator(Orchestrator):
     def remove_autoscaler(self, workload: WorkloadSelector) -> None:
         deployment = self.get_workload_deployment(workload)
         name, namespace = name_and_namespace(deployment)
-        for hpa in self._autoscalers(deployment):
+        for hpa in kubernetes_autoscalers.autoscalers_of(self.autoscaling_client, deployment):
             labels = (hpa.metadata.labels if hpa.metadata is not None else None) or {}
-            if hpa.metadata is None or hpa.metadata.name != name or not MANAGED_BY.items() <= labels.items():
+            if (
+                hpa.metadata is None
+                or hpa.metadata.name != name
+                or not kubernetes_autoscalers.MANAGED_BY.items() <= labels.items()
+            ):
                 # not one set_autoscaler created
                 continue
             try:
@@ -1245,73 +924,10 @@ class KubernetesOrchestrator(Orchestrator):
         _, namespace = name_and_namespace(deployment)
         return self.kube_client.list_namespaced_pod(namespace=namespace, label_selector=pod_selector(deployment)).items
 
-    def deploy_yaml(self, yaml_str: str):
-        """
-        Create the Deployment, ConfigMap, Service or ServiceMonitor a manifest describes, replacing one with the same name
+    def deploy_yaml(self, yaml_str: str) -> Any:
+        """Create the Deployment, ConfigMap, Service or ServiceMonitor a manifest describes, replacing one with its name"""
+        return kubernetes_manifests.deploy(self.kube_client, self.api_client, self.custom_client, yaml_str)
 
-        Args:
-            yaml_str: The manifest
-
-        """
-        body = self._load_manifest(yaml_str)
-        create, delete, kind = self._manifest_calls(body)
-        name, namespace = body["metadata"]["name"], body["metadata"]["namespace"]
-        try:
-            return create(body=body, namespace=namespace)
-        except ApiException as e:
-            if "already exists" not in str(e):
-                raise OrchestratorException(message=f"Error while deploying {kind} {name}", explanation=str(e))
-        logger.warning(f"{kind} {name} already exists in namespace {namespace}. Deleting it and creating it again.")
-        try:
-            delete(name=name, namespace=namespace)
-            response = create(body=body, namespace=namespace)
-        except ApiException as e:
-            raise OrchestratorException(message=f"Error while deploying {kind} {name}", explanation=str(e))
-        logger.info(f"{kind} {name} in namespace {namespace} has been deleted and created again successfully")
-        return response
-
-    def delete_yaml(self, yaml_str: str):
-        """
-        Delete the Deployment, ConfigMap, Service or ServiceMonitor a manifest describes
-
-        Args:
-            yaml_str: The manifest
-
-        """
-        body = self._load_manifest(yaml_str)
-        _, delete, kind = self._manifest_calls(body)
-        name = body["metadata"]["name"]
-        try:
-            return delete(name=name, namespace=body["metadata"]["namespace"])
-        except ApiException as e:
-            raise OrchestratorException(message=f"Error while deleting {kind} {name}", explanation=str(e))
-
-    @staticmethod
-    def _load_manifest(yaml_str: str) -> dict:
-        try:
-            body = yaml.safe_load(yaml_str)
-        except yaml.YAMLError as e:
-            raise OrchestratorException(message="Error while loading yaml file", explanation=str(e))
-        if not isinstance(body, dict):
-            raise OrchestratorException(message="Error while loading yaml file", explanation="It holds no manifest")
-        return body
-
-    def _manifest_calls(self, body: dict) -> Tuple[Callable[..., Any], Callable[..., Any], str]:
-        """Return the create and delete calls of the API for the kind of a manifest, and the kind"""
-        kind = body.get("kind")
-        calls = {
-            "Deployment": (self.api_client.create_namespaced_deployment, self.api_client.delete_namespaced_deployment),
-            "ConfigMap": (self.kube_client.create_namespaced_config_map, self.kube_client.delete_namespaced_config_map),
-            "Service": (self.kube_client.create_namespaced_service, self.kube_client.delete_namespaced_service),
-            "ServiceMonitor": (
-                partial(self.custom_client.create_namespaced_custom_object, **SERVICE_MONITOR),
-                partial(self.custom_client.delete_namespaced_custom_object, **SERVICE_MONITOR),
-            ),
-        }
-        if kind not in calls:
-            raise OrchestratorException(
-                message=f"Cannot deploy manifests of kind {kind}",
-                explanation=f"Supported kinds are {', '.join(calls)}",
-            )
-        create, delete = calls[kind]
-        return create, delete, kind
+    def delete_yaml(self, yaml_str: str) -> Any:
+        """Delete the Deployment, ConfigMap, Service or ServiceMonitor a manifest describes"""
+        return kubernetes_manifests.delete(self.kube_client, self.api_client, self.custom_client, yaml_str)

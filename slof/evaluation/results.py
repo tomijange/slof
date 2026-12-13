@@ -16,7 +16,6 @@ start of the run's window, so the runs of an experiment line up.
 """
 
 import dataclasses
-import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
@@ -26,8 +25,8 @@ import yaml
 from sqlalchemy import Engine
 
 from slof.database import DEFAULT_DATABASE, connect
+from slof.evaluation import costs, refine, summary
 from slof.evaluation.config import Cost, EvaluationConfig, Window, from_spec_yaml
-from slof.evaluation.costs import JOULES_PER_KWH, aggregate, intensity_at, steps_of
 from slof.evaluation.curves import replayed, weighed_with
 from slof.evaluation.data import (
     EvaluationError,
@@ -47,19 +46,15 @@ from slof.evaluation.data import (
     treatments_of_runs,
 )
 from slof.evaluation.indicators import SliData, sli_data
-from slof.evaluation.objectives import attain, attainment_ratio
-from slof.evaluation.optimize import optimize_target, optimize_value, pareto
+from slof.evaluation.objectives import ObjectiveInfo, attain, attainment_ratio
+from slof.evaluation.optimize import optimize_value
 from slof.openslo import (
-    BudgetingMethod,
-    Objective,
-    Operator,
     Slo,
     SloSet,
     duration_seconds,
     from_texts,
     load_documents,
     source_response,
-    with_objectives,
 )
 
 KEYS = ["run", "variant", "repetition"]
@@ -67,27 +62,6 @@ KEYS = ["run", "variant", "repetition"]
 
 DEFAULT_MARGIN = 0.001
 """Attainment a refined target leaves below the lowest attainment of a variant's runs"""
-
-
-@dataclass(frozen=True)
-class ObjectiveInfo:
-    """One objective of one SLO, and the column it gets in attainment and summary"""
-
-    slo: str
-    index: int
-    column: str
-    """The SLO's name, or <slo>#<n> for the n-th objective of an SLO with several"""
-    label: str
-    sli: str
-    kind: Literal["ratio", "threshold"]
-    budgeting_method: BudgetingMethod
-    op: Optional[Operator]
-    value: Optional[float]
-    """The threshold of a thresholdMetric"""
-    target: float
-    objective: Objective
-    slice_seconds: Optional[float]
-    """The time slices on the run's timeline, which --time-factor sped up"""
 
 
 @dataclass
@@ -257,10 +231,9 @@ class ExperimentResults:
 
     def _missing_costs(self) -> List[str]:
         responses = self.config.cost_responses()
-        costs = self.costs()
         return [
             f"run {row['run']} has no {cost.name}, see the response {responses[cost.name]}"
-            for _, row in costs.iterrows()
+            for _, row in self.costs().iterrows()
             for cost in self.config.costs
             if pd.isna(row[cost.name])
         ]
@@ -660,7 +633,7 @@ class ExperimentResults:
             for cost in self.config.costs:
                 frame = _of_run(self._samples(responses[cost.name]), run.id)
                 intensity = self._intensity(run.id) if cost.aggregate == "carbon" else pd.DataFrame()
-                row[cost.name] = aggregate(cost, frame, run.start, run.end, intensity)
+                row[cost.name] = costs.aggregate(cost, frame, run.start, run.end, intensity)
             rows.append(row)
         return pd.DataFrame(rows, columns=self.keys + [cost.name for cost in self.config.costs])
 
@@ -675,26 +648,10 @@ class ExperimentResults:
         response = self.config.cost_responses()[name]
         frames = []
         for run in self.experiment.runs:
-            frame = _of_run(self._samples(response), run.id)
-            if cost.aggregate == "mean":
-                inside = frame.dropna(subset=["value"])
-                inside = inside[(inside.timestamp >= run.start) & (inside.timestamp <= run.end)]
-                series = inside.groupby("timestamp", as_index=False)["value"].sum()
-            else:
-                steps = steps_of(cost, frame, run.start, run.end)
-                seconds = (steps["time"] - steps["since"]).where(lambda s: s > 0)
-                rate = steps["increase"] / seconds
-                if cost.aggregate == "carbon":
-                    records = self._intensity(run.id)
-                    if not records.empty:
-                        middles = ((steps["since"] + steps["time"]) / 2).to_numpy(dtype=float)
-                        rate = rate * intensity_at(records, middles) / JOULES_PER_KWH
-                    elif cost.intensity is not None:
-                        rate = rate * cost.intensity / JOULES_PER_KWH
-                    else:
-                        continue
-                series = pd.DataFrame({"timestamp": steps["time"], "value": rate})
-            frames.append(series.assign(run=run.id))
+            intensity = self._intensity(run.id) if cost.aggregate == "carbon" else pd.DataFrame()
+            rates = costs.series(cost, _of_run(self._samples(response), run.id), run.start, run.end, intensity)
+            if rates is not None:
+                frames.append(rates.assign(run=run.id))
         frame = pd.concat(frames) if frames else pd.DataFrame(columns=["run", "timestamp", "value"])
         return self._with_keys(frame)
 
@@ -708,53 +665,17 @@ class ExperimentResults:
 
         by variant: the factors, runs, and per objective its mean attainment, <objective>.min, the run that
         attained least, and <objective>.max. met is whether every run met every objective, each cost the mean over
-        the runs with <cost>.min and <cost>.max. on_front marks the variants on the Pareto front: no other variant has a higher
-        lowest attainment on every objective and lower mean costs at once. With require_met, only variants that met
-        every objective can be on the front.
+        the runs with <cost>.min and <cost>.max. on_front marks the variants on the Pareto front: no other variant
+        has a higher lowest attainment on every objective and lower mean costs at once. With require_met, only
+        variants that met every objective can be on the front.
         """
-        attainment = self.attainment()
-        table = self.runs[self.keys]
-        if not attainment.empty:
-            wide = attainment.pivot(index="run", columns="objective", values="attained")
-            met = attainment.groupby("run")["met"].all().to_frame("met")
-            table = table.merge(wide, left_on="run", right_index=True, how="left")
-            table = table.merge(met, left_on="run", right_index=True, how="left")
-        else:
-            table = table.assign(met=True)
-        columns = [info.column for info in self.objectives]
-        # without evaluated runs, attainment has no objective to pivot to a column
-        table = table.reindex(columns=self.keys + columns + ["met"])
-        costs = self.costs()
-        table = table.merge(costs[["run"] + list(self.units)], on="run", how="left")
-        for column in columns + list(self.units):
-            table[column] = pd.to_numeric(table[column])
+        objectives = [info.column for info in self.objectives]
+        costs = list(self.units)
+        table = summary.by_run(self.runs[self.keys], self.attainment(), self.costs(), objectives, costs)
         if by == "run":
             return table
-
-        groups = table.groupby("variant", sort=False)
-        rows = []
-        for variant, group in groups:
-            row: Dict[str, Any] = {"variant": variant}
-            row.update({axis: group[axis].iloc[0] for axis in self.factors if axis not in KEYS})
-            row["runs"] = len(group)
-            for column in columns:
-                row[column] = group[column].mean()
-                # a run without data counts as attaining nothing
-                row[f"{column}.min"] = group[column].min() if group[column].notna().all() else math.nan
-                row[f"{column}.max"] = group[column].max()
-            row["met"] = bool(group["met"].all())
-            for cost in self.units:
-                row[cost] = group[cost].mean()
-                row[f"{cost}.min"] = group[cost].min()
-                row[f"{cost}.max"] = group[cost].max()
-            rows.append(row)
-        variants = pd.DataFrame(rows)
-        if variants.empty:
-            return variants
-        candidates = variants[variants["met"]] if require_met else variants
-        front = pareto(candidates, maximize=[f"{column}.min" for column in columns], minimize=list(self.units))
-        variants["on_front"] = variants.index.isin(front[front].index)
-        return variants
+        factors = [axis for axis in self.factors if axis not in KEYS]
+        return summary.by_variant(table, objectives, costs, factors, require_met)
 
     def front(self, require_met: bool = False) -> List[str]:
         """The variants on the Pareto front of summary(by="variant")"""
@@ -772,45 +693,21 @@ class ExperimentResults:
         """
         if not 0 <= margin < 1:
             raise EvaluationError(f"margin must be in [0, 1), got {margin}")
-        return self._cached(("refine", margin), lambda: self._refine(margin))
 
-    def _refine(self, margin: float) -> pd.DataFrame:
-        attainment = self.attainment()
-        rows = []
-        for variant in self.variants:
+        def threshold(variant: str, info: ObjectiveInfo) -> Optional[float]:
             members = [run for run in self.experiment.runs if run.variant == variant]
-            for info in self.objectives:
-                part = attainment[(attainment.variant == variant) & (attainment.objective == info.column)]
-                values = [None if pd.isna(value) else float(value) for value in part["attained"]]
-                known = [value for value in values if value is not None]
-                row = {
-                    "variant": variant,
-                    "objective": info.column,
-                    "slo": info.slo,
-                    "label": info.label,
-                    "kind": info.kind,
-                    "op": info.op,
-                    "value": info.value,
-                    "target": info.target,
-                    "runs": len(values),
-                    "attained_min": min(known) if known and len(known) == len(values) else None,
-                    "attained_mean": sum(known) / len(known) if known else None,
-                    "met": bool(part["met"].all()) and len(known) == len(values),
-                    "refined_target": info.target,
-                    "refined_value": None,
-                }
-                if info.kind == "threshold":
-                    row["refined_value"] = optimize_value(
-                        [self._sli_data(run, info.sli) for run in members],
-                        [run.start for run in members],
-                        info.budgeting_method,
-                        info.objective,
-                        info.slice_seconds,
-                    )
-                else:
-                    row["refined_target"] = optimize_target(values, margin)
-                rows.append(row)
-        return pd.DataFrame(rows)
+            return optimize_value(
+                [self._sli_data(run, info.sli) for run in members],
+                [run.start for run in members],
+                info.budgeting_method,
+                info.objective,
+                info.slice_seconds,
+            )
+
+        return self._cached(
+            ("refine", margin),
+            lambda: refine.refine_rows(self.variants, self.objectives, self.attainment(), margin, threshold),
+        )
 
     def refined_slos(self, variant: str, margin: float = DEFAULT_MARGIN) -> List[Slo]:
         """
@@ -821,44 +718,10 @@ class ExperimentResults:
         if variant not in self.variants:
             raise EvaluationError(f"no variant {variant!r}, the variants are: {', '.join(self.variants)}")
         slos = self._need_slos()
-        refined = self.refine(margin)
-        refined = refined[refined.variant == variant].set_index("objective")
-        summary = self.summary(by="variant").set_index("variant").loc[variant]
-        annotations = {
-            "slof/experiment": str(self.id),
-            "slof/variant": variant or "(no matrix)",
-            "slof/runs": str(int(summary["runs"])),
-            "slof/margin": f"{margin:g}",
-        }
-        if self.experiment.time_factor != 1:
-            annotations["slof/time-factor"] = f"{self.experiment.time_factor:g}"
-        for axis in self.factors:
-            annotations[f"slof/factor.{axis}"] = str(summary[axis]) if axis in summary else ""
-        for cost in self.units:
-            if not pd.isna(summary[cost]):
-                annotations[f"slof/cost.{cost}"] = f"{summary[cost]:.6g}"
-        result = []
-        for name, slo in slos.slos.items():
-            objectives, own = [], dict(annotations)
-            for info in [info for info in self.objectives if info.slo == name]:
-                row = refined.loc[info.column]
-                if row["attained_min"] is not None and not pd.isna(row["attained_min"]):
-                    own[f"slof/attained.{info.index}"] = f"{row['attained_min']:.6g}"
-                if info.kind == "threshold":
-                    value = row["refined_value"]
-                    if value is None or pd.isna(value):
-                        own[f"slof/objective.{info.index}"] = "no threshold reaches the target in every run"
-                        objectives.append(info.objective)
-                    else:
-                        objectives.append(info.objective.model_copy(update={"value": float(value)}))
-                else:
-                    target = row["refined_target"]
-                    if target is None or pd.isna(target):
-                        own[f"slof/objective.{info.index}"] = "no data in a run"
-                        objectives.append(info.objective)
-                    else:
-                        objectives.append(
-                            info.objective.model_copy(update={"target": float(target), "target_percent": None})
-                        )
-            result.append(with_objectives(slo, objectives, own))
-        return result
+        rows = self.refine(margin)
+        row = self.summary(by="variant").set_index("variant").loc[variant]
+        annotated = refine.annotations(
+            self.id, variant, margin, self.experiment.time_factor, self.factors, row, list(self.units)
+        )
+        mine = rows[rows.variant == variant].set_index("objective")
+        return refine.refined_slos(slos, self.objectives, mine, annotated)

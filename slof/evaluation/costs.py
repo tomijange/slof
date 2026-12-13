@@ -75,3 +75,31 @@ def aggregate(cost: Cost, frame: pd.DataFrame, start: float, end: float, intensi
     # the intensity in force while a step's energy was used, at the middle of the step
     middles = (steps["since"].to_numpy(dtype=float) + steps["time"].to_numpy(dtype=float)) / 2
     return float((steps["increase"].to_numpy(dtype=float) * intensity_at(intensity, middles)).sum() / JOULES_PER_KWH)
+
+
+def series(
+    cost: Cost, frame: pd.DataFrame, start: float, end: float, intensity: pd.DataFrame
+) -> Optional[pd.DataFrame]:
+    """
+    The cost of one run over time, inside [start, end]: timestamp and value
+
+    value is the rate of an increase or carbon cost per second, such as watts for joules, and the gauge summed over
+    its series for a mean cost. Summed over the window, rate times step gives aggregate. None for carbon if neither
+    intensity nor the cost give an intensity.
+    """
+    if cost.aggregate == "mean":
+        inside = frame.dropna(subset=["value"])
+        inside = inside[(inside.timestamp >= start) & (inside.timestamp <= end)]
+        return inside.groupby("timestamp", as_index=False)["value"].sum()
+    steps = steps_of(cost, frame, start, end)
+    seconds = (steps["time"] - steps["since"]).where(lambda s: s > 0)
+    rate = steps["increase"] / seconds
+    if cost.aggregate == "carbon":
+        if not intensity.empty:
+            middles = ((steps["since"] + steps["time"]) / 2).to_numpy(dtype=float)
+            rate = rate * intensity_at(intensity, middles) / JOULES_PER_KWH
+        elif cost.intensity is not None:
+            rate = rate * cost.intensity / JOULES_PER_KWH
+        else:
+            return None
+    return pd.DataFrame({"timestamp": steps["time"], "value": rate})

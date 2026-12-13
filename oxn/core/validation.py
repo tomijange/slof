@@ -17,12 +17,12 @@ from oxn.core.matrix import MatrixError, Variant, expand
 from oxn.core.time_factor import speed_up
 from oxn.models.experiment_spec import (
     SPEC_DIR_CONTEXT_KEY,
-    TREATMENTS_CONTEXT_KEY,
     ExperimentSpec,
     MetricResponseDescription,
     TraceResponseDescription,
 )
 from oxn.models.orchestrator import Orchestrator
+from oxn.models.treatment_spec import TREATMENTS_CONTEXT_KEY
 from oxn.observability.jaeger import Jaeger
 from oxn.observability.prometheus import Prometheus
 from oxn.treatments.registry import TreatmentRegistry
