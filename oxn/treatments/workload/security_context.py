@@ -37,35 +37,11 @@ class KubernetesApplySecurityContextTreatment(KubernetesTreatment[SecurityContex
     Params = SecurityContextParams
 
     def clean(self) -> None:
-        return
-        super().clean()
-        namespace = self.params.namespace
-        label_selector = self.params.label_selector
-        label = self.params.label
-
-        # capabilities should now be the opisite of what was applied in inject (e.g. inject was { add: ["NET_ADMIN"] } so clean should be { remove: ["NET_ADMIN"] })
-        capabilities = {"add": []}
-
-        error_code, error = self.kubernetes.apply_security_context_to_deployment(
-            namespace=namespace, label_selector=label_selector, label=label, capabilities=capabilities
-        )
-
-        logger.info(
-            f"Applied security context to deployment in {namespace} with {label_selector}={label} with result {error_code}: {error}"
-        )
+        """Leave the security context in place: the capabilities from before are not recorded"""
 
     def inject(self) -> None:
         super().inject()
-        capabilities = self.params.capabilities.model_dump()
-        namespace = self.params.namespace
-        label_selector = self.params.label_selector
-        label = self.params.label
-        error_code, error = self.kubernetes.apply_security_context_to_deployment(
-            namespace=namespace, label_selector=label_selector, label=label, capabilities=capabilities
-        )
-        logger.info(
-            f"Applied security context to deployment in {namespace} with {label_selector}={label} with result {error_code}: {error}"
-        )
+        self.kubernetes.set_security_context(self.params.workload, self.params.capabilities.model_dump())
         try:
             self.orchestrator.wait_for_rollout(self.params.workload, "applying the security context")
         except OxnException as e:

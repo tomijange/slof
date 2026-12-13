@@ -245,7 +245,7 @@ class ExplicitWaitTest(unittest.TestCase):
         return [
             "wait" if call[0] == "wait_for_rollout" else call[0]
             for call in orchestrator.mock_calls
-            if call[0] in self.CHANGES + ("wait_for_rollout", "apply_security_context_to_deployment", "kill_instance")
+            if call[0] in self.CHANGES + ("wait_for_rollout", "set_security_context", "kill_instance")
         ]
 
     def test_workload_treatments_wait_after_each_change(self):
@@ -287,11 +287,10 @@ class ExplicitWaitTest(unittest.TestCase):
 
     def test_the_security_context_waits_for_its_rollout(self):
         orchestrator = mock.Mock(spec=KubernetesOrchestrator)
-        orchestrator.apply_security_context_to_deployment.return_value = (200, None)
         params = {**SELECTOR, "capabilities": {"add": ["NET_ADMIN"]}}
         treatment = KubernetesApplySecurityContextTreatment(params=params, name="s", orchestrator=orchestrator)
         treatment.inject()
-        self.assertEqual(self._calls(orchestrator), ["apply_security_context_to_deployment", "wait"])
+        self.assertEqual(self._calls(orchestrator), ["set_security_context", "wait"])
 
     def test_a_rollout_that_does_not_finish_becomes_a_message(self):
         orchestrator = generic_orchestrator()
@@ -640,12 +639,12 @@ class KubernetesOrchestratorTest(unittest.TestCase):
         ):
             self.apps.read_namespaced_deployment_status.return_value = status(**kwargs)
             with self.subTest(**kwargs):
-                self.assertIs(self.orchestrator.is_rollout_done(deployment("ad")), done)
+                self.assertIs(self.orchestrator._rollout_done(deployment("ad")), done)
 
     @mock.patch("oxn.orchestration.kubernetes_orchestrator.time")
     def test_a_rollout_that_does_not_finish_fails(self, time):
         time.monotonic.side_effect = [0, 100, 400]
-        with mock.patch.object(KubernetesOrchestrator, "is_rollout_done", return_value=False):
+        with mock.patch.object(KubernetesOrchestrator, "_rollout_done", return_value=False):
             with self.assertRaises(OrchestratorException) as raised:
                 self.orchestrator._wait_until_rollout_done(deployment("ad"), "changing the image")
         self.assertIn("did not roll out", str(raised.exception.message))

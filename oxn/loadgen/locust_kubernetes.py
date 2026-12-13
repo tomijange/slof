@@ -35,6 +35,8 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
 
     def __init__(self, orchestrator: KubernetesOrchestrator, config: ExperimentSpec):
         super().__init__(orchestrator, config)
+        self.kubernetes = orchestrator
+        """The orchestrator, typed as the Kubernetes one this load generator needs"""
         self.run_time: int = 0  # total desired run time (in seconds)
         self.locust_files = None  # list of locust file definitions
         self._read_config()
@@ -59,9 +61,7 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
         self.target = loadgen_section.target
         self.max_users = loadgen_section.max_users
         self.spawn_rate = loadgen_section.spawn_rate
-        if not isinstance(self.orchestrator, KubernetesOrchestrator):
-            raise LocustException("The in-cluster Locust needs a KubernetesOrchestrator")
-        self.base_address = self.orchestrator.get_address_for_service(
+        self.base_address = self.kubernetes.get_address_for_service(
             name=self.target.name, namespace=self.target.namespace
         )
         self.port = self.target.port
@@ -86,7 +86,8 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
         All locust files run, so their user classes need distinct names. Data files are read by the locust files, which
         find them next to themselves.
         """
-        assert self.locust_files, "The spec lists no locust files"
+        if not self.locust_files:
+            raise LocustException("The spec lists no locust files")
         files: Dict[str, str] = {}
         for path in [locust_file.path for locust_file in self.locust_files] + list(self.data_files) + [METRICS_FILE]:
             name = os.path.basename(path)
@@ -98,7 +99,8 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
 
     def _locustfile_paths(self) -> str:
         """The -f argument of master and workers: every locust file in the order of the spec, then the metrics module"""
-        assert self.locust_files, "The spec lists no locust files"
+        if not self.locust_files:
+            raise LocustException("The spec lists no locust files")
         paths = [locust_file.path for locust_file in self.locust_files] + [METRICS_FILE]
         return ",".join(f"{LOCUST_DIR}/{os.path.basename(path)}" for path in paths)
 
@@ -139,19 +141,18 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
             f"Starting load generation against {self.base_address}:{self.port} with {self.max_users} users, "
             f"spawn rate {self.spawn_rate}/s, run time {self.run_time}s"
         )
-        assert isinstance(self.orchestrator, KubernetesOrchestrator)
-        labels = self.orchestrator.get_service_monitor_labels(METRICS_TARGET)
+        labels = self.kubernetes.get_service_monitor_labels(METRICS_TARGET)
         if labels is None:
             logger.warning(
                 f"No Prometheus operator manages the Prometheus of target {METRICS_TARGET}, "
                 "so the metrics of Locust are not scraped"
             )
         self.resources = self._generate_k8s_yaml(service_monitor_labels=labels)
-        self.orchestrator.ensure_namespace(self.namespace)
+        self.kubernetes.ensure_namespace(self.namespace)
         for manifest in self.resources.values():
             # appended first, so kill() also removes a resource whose creation failed halfway
             self.deployed.append(manifest)
-            self.orchestrator.deploy_yaml(manifest)
+            self.kubernetes.deploy_yaml(manifest)
         logger.info(f"Deployed locust master and worker pods in namespace {self.namespace}")
         self.loadgen_start_time = utils.utc_timestamp()
 
@@ -178,11 +179,10 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
 
     def _remove_deployed(self, ignore_errors: bool = False) -> None:
         """Delete the manifests start() applied, in reverse order"""
-        assert isinstance(self.orchestrator, KubernetesOrchestrator), "Orchestrator must be KubernetesOrchestrator"
         while self.deployed:
             manifest = self.deployed.pop()
             try:
-                self.orchestrator.delete_yaml(manifest)
+                self.kubernetes.delete_yaml(manifest)
             except OxnException as e:
                 if not ignore_errors:
                     raise
@@ -199,9 +199,8 @@ class LocustKubernetesLoadgenerator(BaseLoadGenerator):
 
     def get_stats_from_master(self):
         """Get the stats from the locust master."""
-        assert isinstance(self.orchestrator, KubernetesOrchestrator), "Orchestrator must be KubernetesOrchestrator"
         # Build the URL for the stats endpoint.
-        cluster_proxy = self.orchestrator.cluster_proxy
+        cluster_proxy = self.kubernetes.cluster_proxy
         url = cluster_proxy.service_url(self.namespace, "locust-master", 8089, "stats/requests")
         try:
             with cluster_proxy.session() as session:

@@ -106,7 +106,7 @@ class MetricResponseVariable(ResponseVariable):
             except (TypeError, ValueError):
                 return metric_value
 
-    def _range_query_to_df(self, json_data, metric_column_name):
+    def _range_query_to_df(self, json_data, metric_column_name: str) -> pd.DataFrame:
         """
         Return pandas dataframe from prometheus range query json response
 
@@ -149,7 +149,6 @@ class MetricResponseVariable(ResponseVariable):
             step=self.step,
         )
         self.data = self._range_query_to_df(prometheus_metrics, metric_column_name=self.metric_name)
-        assert self.data is not None, "Prometheus dataframe is empty"
         return self.data
 
 
@@ -281,7 +280,5 @@ class TraceResponseVariable(ResponseVariable):
             limit=self.limit,
         )
 
-        trace_df = self._tabulate(trace_json=traces)
-        assert trace_df is not None, "Trace dataframe is empty"
-        self.data = trace_df
-        return trace_df
+        self.data = self._tabulate(trace_json=traces)
+        return self.data

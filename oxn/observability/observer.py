@@ -31,7 +31,6 @@ class Observer:
         experiment_start: Optional[float] = None,
         experiment_end: Optional[float] = None,
     ):
-        assert orchestrator is not None
         self.orchestrator = orchestrator
         """The orchestrator instance"""
         self.config = config

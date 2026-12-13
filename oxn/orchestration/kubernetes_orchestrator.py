@@ -2,8 +2,9 @@
 Purpose: Runs experiments on Kubernetes.
 Functionality: Implements oxn.models.orchestrator.Orchestrator with the Kubernetes API: a workload is a deployment,
     its instances are pods, the SUE's Prometheus and collector are configured through ConfigMaps. Network faults go
-    through the steering sidecar, see oxn.steering.steering_controller.SteeringController. Methods that take
-    V1Deployment and V1Pod objects are Kubernetes only, for treatments based on oxn.treatments.kubernetes.
+    through the steering sidecar, see oxn.steering.steering_controller.SteeringController. deployment_of,
+    set_security_context, deploy_yaml and delete_yaml are Kubernetes only, for treatments based on
+    oxn.treatments.kubernetes and the in-cluster Locust.
 Connection: Created by the engine for experiment.orchestrator: kubernetes.
 """
 
@@ -20,9 +21,8 @@ from kubernetes.client.models.v1_pod import V1Pod
 from urllib3.util import Retry
 
 from oxn.common.errors import OrchestratorException, OrchestratorResourceNotFoundException, OxnException
-from oxn.common.log import log_exception
 from oxn.common.settings import JAEGER_PORT, PROMETHEUS_PORT
-from oxn.models.experiment_spec import ExperimentSpec, ServiceReference, Services
+from oxn.models.experiment_spec import ExperimentSpec, PrometheusService, ServiceReference, Services
 from oxn.models.orchestrator import Orchestrator
 from oxn.models.workload import (
     AutoscalerSettings,
@@ -110,41 +110,23 @@ class KubernetesOrchestrator(Orchestrator):
             return
         self.deployment.teardown()
 
-    def apply_security_context_to_deployment(
-        self, label_selector: str, label: str, namespace: str, capabilities: dict
-    ) -> Tuple[int, str]:
-        """
-        Apply a security context to a deployment
-
-        Args:
-            label_selector: The label key that selects the deployment
-            label: The value of the label
-            namespace: The namespace of the deployment
-            capabilities: The Linux capabilities, applied to every container
-
-        Returns:
-            0 and "Success", or 1 and the error
-
-        """
+    def set_security_context(self, workload: WorkloadSelector, capabilities: Dict[str, Any]) -> None:
+        """Give every container of the deployment of a workload these Linux capabilities. Kubernetes only"""
+        deployment = self.deployment_of(workload)
+        name, namespace = name_and_namespace(deployment)
+        containers = [
+            {"name": container.name, "securityContext": {"capabilities": capabilities}}
+            for container in pod_containers(deployment)
+        ]
+        body = {"spec": {"template": {"spec": {"containers": containers}}}}
         try:
-            deployment = self.get_deployment(namespace, label_selector, label)
-            name, namespace = name_and_namespace(deployment)
-            containers = [
-                {"name": container.name, "securityContext": {"capabilities": capabilities}}
-                for container in pod_containers(deployment)
-            ]
-            patch_body = {"spec": {"template": {"spec": {"containers": containers}}}}
-
-            logger.debug(f"Patching deployment {name} with {patch_body}")
-            if not self.api_client.patch_namespaced_deployment(name=name, namespace=namespace, body=patch_body):
-                message = f"Failed to apply security context to deployment '{name}' in namespace '{namespace}'."
-                logger.error(message)
-                return 1, message
-            return 0, "Success"
-
-        except Exception as e:
-            log_exception(logger, e, "Failed to apply the security context")
-            return 1, str(e)
+            self.api_client.patch_namespaced_deployment(name=name, namespace=namespace, body=body)
+        except ApiException as e:
+            raise OrchestratorException(
+                message=f"Error while setting the security context of the deployment with {workload}: {e.body}",
+                explanation=str(e),
+            )
+        logger.info(f"Security context of deployment {name} set to capabilities {capabilities}")
 
     def get_address_for_service(self, namespace: str, name: str) -> str:
         """
@@ -197,17 +179,7 @@ class KubernetesOrchestrator(Orchestrator):
         return cluster_ip
 
     def get_jaeger_url(self, internal: bool = False) -> str:
-        return self._service_url(self.get_jaeger_service(), JAEGER_PORT, internal)
-
-    def get_jaeger_service(self):
-        """
-        Get the Jaeger service from the experiment spec
-
-        Returns:
-            The name and namespace of the Jaeger service
-
-        """
-        return self._services().jaeger
+        return self._service_url(self._services().jaeger, JAEGER_PORT, internal)
 
     def _services(self) -> Services:
         services = self.experiment_config.experiment.services
@@ -219,7 +191,7 @@ class KubernetesOrchestrator(Orchestrator):
         return services
 
     def get_prometheus_url(self, target: str, internal: bool = False) -> str:
-        return self._service_url(self.get_prometheus_service(target), PROMETHEUS_PORT, internal)
+        return self._service_url(self._prometheus_service(target), PROMETHEUS_PORT, internal)
 
     def http_session(self, max_retries: Optional[Retry] = None) -> requests.Session:
         return self.cluster_proxy.session(max_retries=max_retries)
@@ -248,7 +220,7 @@ class KubernetesOrchestrator(Orchestrator):
         Read from the serviceMonitorSelector of the Prometheus resource behind the target's service. None if no
         Prometheus operator manages that Prometheus.
         """
-        service = self.get_prometheus_service(target)
+        service = self._prometheus_service(target)
         try:
             found = self.kube_client.read_namespaced_service(service.name, service.namespace)
             name = ((found.spec.selector if found.spec else None) or {}).get("operator.prometheus.io/name")
@@ -275,28 +247,21 @@ class KubernetesOrchestrator(Orchestrator):
             logger.info(f"Creating namespace {name}")
             self.kube_client.create_namespace(client.V1Namespace(metadata=client.V1ObjectMeta(name=name)))
 
-    def get_prometheus_service(self, target):
-        """
-        Get the Prometheus service of a target from the experiment spec
-
-        Returns:
-            The name and namespace of the Prometheus service
-
-        """
-        for prometheus_config in self._services().prometheus:
-            if prometheus_config.target == target:
-                return prometheus_config
-
+    def _prometheus_service(self, target: str) -> PrometheusService:
+        """The Prometheus of a target in experiment.services"""
+        for prometheus in self._services().prometheus:
+            if prometheus.target == target:
+                return prometheus
         raise OrchestratorException(
-            message=f"No Prometheus configuration found for target {target}",
-            explanation="No Prometheus configuration found for the given target",
+            message=f"No Prometheus for target {target} in experiment.services",
+            explanation=f"The targets are {', '.join(p.target for p in self._services().prometheus) or 'none'}",
         )
 
     # Workloads, see Orchestrator
 
     def get_instances(self, workload: WorkloadSelector) -> List[WorkloadInstance]:
         instances = []
-        for pod in self.get_pods(workload.namespace, workload.label_selector, workload.label):
+        for pod in self._pods(workload):
             name, namespace = name_and_namespace(pod)
             phase = (pod.status.phase if pod.status else None) or "Unknown"
             instances.append(WorkloadInstance(name=name, namespace=namespace, state=phase, running=phase == "Running"))
@@ -307,7 +272,7 @@ class KubernetesOrchestrator(Orchestrator):
     ) -> List[ContainerLog]:
         # any pod with the label, so a DaemonSet or StatefulSet such as the collector works as well as a deployment
         logs = []
-        for pod in self.get_pods(workload.namespace, workload.label_selector, workload.label):
+        for pod in self._pods(workload):
             name, namespace = name_and_namespace(pod)
             names = [c.name for c in pod.spec.containers] if pod.spec else []
             if container is not None:
@@ -366,45 +331,60 @@ class KubernetesOrchestrator(Orchestrator):
     def watch_config_file(
         self, workload: WorkloadSelector, name: str, key: str, container: Optional[str] = None
     ) -> None:
-        pods = self.get_pods(workload.namespace, workload.label_selector, workload.label)
+        pods = self._pods(workload)
         config_reloader.watch(self.kube_client, pods, workload, name, key, container)
 
     def wait_for_config_reload(self, workload: WorkloadSelector, text: str, reason: str, timeout: float = 300) -> None:
         def watching_pods() -> List[V1Pod]:
-            pods = self.get_pods(workload.namespace, workload.label_selector, workload.label)
+            pods = self._pods(workload)
             return [pod for pod in pods if config_reloader.is_watching(pod)]
 
         config_reloader.wait_for_reload(self.kube_client, watching_pods, workload, text, reason, timeout)
 
     def kill_instance(self, instance: WorkloadInstance) -> None:
-        self.kill_pod(client.V1Pod(metadata=client.V1ObjectMeta(name=instance.name, namespace=instance.namespace)))
+        self._delete_pod(instance.name, instance.namespace)
 
     def get_replicas(self, workload: WorkloadSelector) -> int:
-        spec = self.get_workload_deployment(workload).spec
+        spec = self.deployment_of(workload).spec
         # Kubernetes runs one replica if the spec sets none
         return spec.replicas if spec and spec.replicas is not None else 1
 
     def scale(self, workload: WorkloadSelector, replicas: int) -> None:
-        deployment = self.get_workload_deployment(workload)
-        if self.scale_deployment(deployment, replicas) is None:
+        name, namespace = name_and_namespace(self.deployment_of(workload))
+        try:
+            self.api_client.patch_namespaced_deployment_scale(
+                name=name, namespace=namespace, body={"spec": {"replicas": replicas}}
+            )
+        except ApiException as e:
             raise OrchestratorException(
-                message=f"Failed to scale the deployment with {workload} to {replicas}",
-                explanation="The API server returned an empty response",
+                message=f"Error while scaling the deployment with {workload} to {replicas}: {e.body}",
+                explanation=str(e),
             )
         logger.info(f"Deployment with {workload} scaled to {replicas} replicas")
 
     def wait_for_rollout(self, workload: WorkloadSelector, reason: str) -> None:
         # a new replica count bumps the generation like a new pod template, so this also covers scaling
-        self._wait_until_rollout_done(self.get_workload_deployment(workload), reason)
+        self._wait_until_rollout_done(self.deployment_of(workload), reason)
 
     def restart(self, workload: WorkloadSelector) -> None:
-        self.restart_pods_of_deployment(self.get_workload_deployment(workload))
+        deployment = self.deployment_of(workload)
+        name, namespace = name_and_namespace(deployment)
+        pods = self._pods_of(deployment)
+        if not pods:
+            raise OrchestratorResourceNotFoundException(
+                message=f"No pods of deployment {name} to restart", explanation="The deployment runs no pods"
+            )
+        for pod in pods:
+            pod_name, _ = name_and_namespace(pod)
+            self._delete_pod(pod_name, namespace)
+            logger.info(f"Pod {pod_name} in namespace {namespace} has been killed because of restart")
+        self._wait_until_ready(deployment, "restart")
 
     def is_ready(self, workload: WorkloadSelector) -> bool:
-        return self.is_deployment_ready(self.get_workload_deployment(workload))
+        return self._ready(self.deployment_of(workload))
 
     def get_environment_variable(self, workload: WorkloadSelector, name: str) -> Optional[str]:
-        for env_var in self._main_container(self.get_workload_deployment(workload)).env or []:
+        for env_var in self._main_container(self.deployment_of(workload)).env or []:
             if env_var.name == name:
                 return env_var.value
         return None
@@ -412,7 +392,7 @@ class KubernetesOrchestrator(Orchestrator):
     def set_environment_variable(self, workload: WorkloadSelector, name: str, value: str) -> None:
         # the deployment is read again on every try, a patch of an outdated object fails
         for i in range(0, 10):
-            deployment = self.get_workload_deployment(workload)
+            deployment = self.deployment_of(workload)
             deployment_name, namespace = name_and_namespace(deployment)
             container = self._main_container(deployment)
             if container.env is None:
@@ -438,7 +418,7 @@ class KubernetesOrchestrator(Orchestrator):
         )
 
     def get_image(self, workload: WorkloadSelector, container: Optional[str] = None) -> str:
-        deployment = self.get_workload_deployment(workload)
+        deployment = self.deployment_of(workload)
         found = self._container(deployment, container)
         if not found.image:
             raise OrchestratorException(
@@ -448,7 +428,7 @@ class KubernetesOrchestrator(Orchestrator):
         return found.image
 
     def set_image(self, workload: WorkloadSelector, image: str, container: Optional[str] = None) -> None:
-        deployment = self.get_workload_deployment(workload)
+        deployment = self.deployment_of(workload)
         deployment_name, namespace = name_and_namespace(deployment)
         container_name = self._container(deployment, container).name
         # a strategic merge patch, which matches containers by name and leaves the others as they are
@@ -463,7 +443,7 @@ class KubernetesOrchestrator(Orchestrator):
         logger.info(f"Image of container {container_name} of deployment {deployment_name} set to {image}")
 
     def get_resources(self, workload: WorkloadSelector, container: Optional[str] = None) -> ContainerResources:
-        resources = self._container(self.get_workload_deployment(workload), container).resources
+        resources = self._container(self.deployment_of(workload), container).resources
         if resources is None:
             return ContainerResources()
         return ContainerResources(requests=dict(resources.requests or {}), limits=dict(resources.limits or {}))
@@ -471,7 +451,7 @@ class KubernetesOrchestrator(Orchestrator):
     def set_resources(
         self, workload: WorkloadSelector, resources: ContainerResources, container: Optional[str] = None
     ) -> None:
-        deployment = self.get_workload_deployment(workload)
+        deployment = self.deployment_of(workload)
         deployment_name, namespace = name_and_namespace(deployment)
         found = self._container(deployment, container)
         patch = kubernetes_resources.resources_patch(found.resources, resources)
@@ -495,7 +475,7 @@ class KubernetesOrchestrator(Orchestrator):
         self, workload: WorkloadSelector, resources: ContainerResources, container: Optional[str] = None
     ) -> int:
         """Patch the resize subresource of every running pod of the deployment, which changes no pod template"""
-        deployment = self.get_workload_deployment(workload)
+        deployment = self.deployment_of(workload)
         container_name = self._container(deployment, container).name
         resized = 0
         for pod in self._running_pods(deployment):
@@ -525,14 +505,14 @@ class KubernetesOrchestrator(Orchestrator):
         """The pods of a deployment that run and are not being deleted"""
         return [
             pod
-            for pod in self.pods_of_deployment(deployment)
+            for pod in self._pods_of(deployment)
             if pod.status is not None
             and pod.status.phase == "Running"
             and (pod.metadata is None or pod.metadata.deletion_timestamp is None)
         ]
 
     def wait_for_resize(self, workload: WorkloadSelector, reason: str, timeout: float = 300) -> None:
-        deployment = self.get_workload_deployment(workload)
+        deployment = self.deployment_of(workload)
         name, _ = name_and_namespace(deployment)
         deadline = time.monotonic() + timeout
         while True:
@@ -557,14 +537,12 @@ class KubernetesOrchestrator(Orchestrator):
         logger.info(f"Pods of deployment {name} resized after {reason}")
 
     def get_autoscaler(self, workload: WorkloadSelector) -> Optional[AutoscalerSettings]:
-        autoscalers = kubernetes_autoscalers.autoscalers_of(
-            self.autoscaling_client, self.get_workload_deployment(workload)
-        )
+        autoscalers = kubernetes_autoscalers.autoscalers_of(self.autoscaling_client, self.deployment_of(workload))
         return kubernetes_autoscalers.settings_of(autoscalers[0]) if autoscalers else None
 
     def set_autoscaler(self, workload: WorkloadSelector, settings: AutoscalerSettings) -> None:
         """Create or replace a HorizontalPodAutoscaler named after the deployment, labelled as oxn's"""
-        deployment = self.get_workload_deployment(workload)
+        deployment = self.deployment_of(workload)
         name, namespace = name_and_namespace(deployment)
         if settings.cpu_utilization is None:
             raise OrchestratorException(
@@ -598,7 +576,7 @@ class KubernetesOrchestrator(Orchestrator):
         )
 
     def remove_autoscaler(self, workload: WorkloadSelector) -> None:
-        deployment = self.get_workload_deployment(workload)
+        deployment = self.deployment_of(workload)
         name, namespace = name_and_namespace(deployment)
         for hpa in kubernetes_autoscalers.autoscalers_of(self.autoscaling_client, deployment):
             labels = (hpa.metadata.labels if hpa.metadata is not None else None) or {}
@@ -647,7 +625,7 @@ class KubernetesOrchestrator(Orchestrator):
     # Network faults, through the steering sidecar
 
     def prepare_network_faults(self, workload: WorkloadSelector) -> None:
-        self.steering_controller.add_sidecar(self.get_workload_deployment(workload))
+        self.steering_controller.add_sidecar(self.deployment_of(workload))
 
     def set_network_delay(
         self, workload: WorkloadSelector, interface: str, delay_time: str, jitter: str, correlation: str
@@ -670,7 +648,7 @@ class KubernetesOrchestrator(Orchestrator):
         self.steering_controller.remove_netem(self._workload_pods(workload), interface)
 
     def _workload_pods(self, workload: WorkloadSelector) -> List[V1Pod]:
-        pods = self.pods_of_deployment(self.get_workload_deployment(workload))
+        pods = self._pods_of(self.deployment_of(workload))
         if not pods:
             raise OrchestratorResourceNotFoundException(
                 message=f"No pods found for the deployment with {workload}",
@@ -680,101 +658,45 @@ class KubernetesOrchestrator(Orchestrator):
 
     # Kubernetes only
 
-    def get_workload_deployment(self, workload: WorkloadSelector) -> V1Deployment:
-        """Return the deployment of a workload"""
-        return self.get_deployment(workload.namespace, workload.label_selector, workload.label)
-
-    def get_deployment(self, namespace, label_selector, label) -> V1Deployment:
-        """
-        Get the deployment for a service
-
-        Args:
-            namespace: The namespace of the service
-            label_selector: The label selector for the service
-            label: The label of the service
-
-        Returns:
-            The deployment of the service
-
-        """
-        deployments = self.api_client.list_namespaced_deployment(namespace, label_selector=f"{label_selector}={label}")
-        if not deployments.items:
+    def deployment_of(self, workload: WorkloadSelector) -> V1Deployment:
+        """The one deployment with the label of a workload"""
+        found = self.api_client.list_namespaced_deployment(
+            workload.namespace, label_selector=f"{workload.label_selector}={workload.label}"
+        ).items
+        if not found:
             raise OrchestratorResourceNotFoundException(
-                message=f"No deployments found for service {label}",
-                explanation="No deployments found for the given service",
+                message=f"No deployment with {workload}",
+                explanation="The label selects no deployment in the namespace",
             )
-        if len(deployments.items) > 1:
+        if len(found) > 1:
             raise OrchestratorException(
-                message=f"Multiple deployments found for service {label}",
-                explanation="Multiple deployments found for the given service",
+                message=f"Several deployments with {workload}",
+                explanation=f"The label selects {', '.join(name_and_namespace(d)[0] for d in found)}",
             )
-        return deployments.items[0]
+        return found[0]
 
-    def scale_deployment(self, deployment: V1Deployment, replicas: int):
-        """
-        Scale a deployment
-
-        Args:
-            deployment: The deployment to scale
-            replicas: The number of replicas
-
-        """
-        name, namespace = name_and_namespace(deployment)
-        return self.api_client.patch_namespaced_deployment_scale(
-            name=name, namespace=namespace, body={"spec": {"replicas": replicas}}
-        )
-
-    def get_pods(self, namespace, label_selector, label) -> List[V1Pod]:
-        """
-        Get the pods for a service
-
-        Args:
-            namespace: The namespace of the service
-            label_selector: The label selector for the service
-            label: The label of the service
-
-        Returns:
-            The pods of the service
-
-        """
-        pods = self.kube_client.list_namespaced_pod(namespace, label_selector=f"{label_selector}={label}")
-        if not pods.items:
+    def _pods(self, workload: WorkloadSelector) -> List[V1Pod]:
+        """The pods with the label of a workload, of any kind of controller. At least one"""
+        pods = self.kube_client.list_namespaced_pod(
+            workload.namespace, label_selector=f"{workload.label_selector}={workload.label}"
+        ).items
+        if not pods:
             raise OrchestratorResourceNotFoundException(
-                message=f"No pods found with the given label selector {label_selector}={label}",
-                explanation="No pods found with the given label selector {label_selector}={label}",
+                message=f"No pods with {workload}", explanation="The label selects no pod in the namespace"
             )
-        return pods.items
+        return pods
 
-    def kill_pod(self, pod: V1Pod):
-        """
-        Kill a pod
-
-        Args:
-            pod: The pod to kill
-
-        """
-        name, namespace = name_and_namespace(pod)
+    def _delete_pod(self, name: str, namespace: str) -> None:
         try:
-            return self.kube_client.delete_namespaced_pod(name=name, namespace=namespace, grace_period_seconds=0)
+            self.kube_client.delete_namespaced_pod(name=name, namespace=namespace, grace_period_seconds=0)
         except ApiException as e:
             raise OrchestratorException(
-                message=f"Error while deleting pod {name} in namespace {namespace}: {e.body}",
-                explanation=str(e),
+                message=f"Error while deleting pod {name} in namespace {namespace}: {e.body}", explanation=str(e)
             )
 
-    def is_deployment_ready(self, deployment: V1Deployment) -> bool:
-        """
-        Check if a deployment is ready
-
-        Args:
-            deployment: The deployment to check
-
-        Returns:
-            True if the deployment is ready, False otherwise
-
-        """
+    def _ready(self, deployment: V1Deployment) -> bool:
+        """True if every replica of a deployment is ready, read from its current status"""
         name, namespace = name_and_namespace(deployment)
-        # the status of the given object is outdated
         status = self.api_client.read_namespaced_deployment_status(name=name, namespace=namespace).status
         if status is None:
             return False
@@ -845,46 +767,24 @@ class KubernetesOrchestrator(Orchestrator):
             )
         logger.info(f"ConfigMap {name} updated successfully.")
 
-    def restart_pods_of_deployment(self, deployment: V1Deployment):
-        """
-        Restart the pods of a deployment and wait until it is ready
-
-        Args:
-            deployment: The deployment to restart the pods for
-
-        """
-        name, namespace = name_and_namespace(deployment)
-        pods = self.pods_of_deployment(deployment)
-        if not pods:
-            raise OrchestratorResourceNotFoundException(
-                message=f"No pods found for deployment {name}",
-                explanation="No pods found for the given deployment",
-            )
-
-        for pod in pods:
-            self.kill_pod(pod)
-            logger.info(f"Pod {name_and_namespace(pod)[0]} in namespace {namespace} has been killed because of restart")
-
-        self._wait_until_deployment_ready(deployment, "restart")
-
-    def _wait_until_deployment_ready(self, deployment: V1Deployment, reason: str) -> None:
+    def _wait_until_ready(self, deployment: V1Deployment, reason: str) -> None:
         """Wait up to about 90 seconds for a deployment to be ready after a change that replaces its pods"""
         name, _ = name_and_namespace(deployment)
         time.sleep(4)
         for i in range(0, 10):
-            if self.is_deployment_ready(deployment):
+            if self._ready(deployment):
                 logger.info(f"Deployment {name} is ready after {reason}")
                 return
             time.sleep(i * 2)
             logger.info(f"Waiting for deployment {name} to be ready after {reason}. Retry {i}")
         logger.warning(f"Deployment {name} is still not ready after {reason}")
 
-    def is_rollout_done(self, deployment: V1Deployment) -> bool:
+    def _rollout_done(self, deployment: V1Deployment) -> bool:
         """
         Check if every replica of a deployment runs its current pod template and is available
 
         The same checks as kubectl rollout status. During a rolling update the old pods are still ready, so
-        is_deployment_ready can be true before the new pods run.
+        _ready can be true before the new pods run.
         """
         name, namespace = name_and_namespace(deployment)
         current = self.api_client.read_namespaced_deployment_status(name=name, namespace=namespace)
@@ -899,10 +799,10 @@ class KubernetesOrchestrator(Orchestrator):
         return updated >= replicas and (status.replicas or 0) <= updated and (status.available_replicas or 0) >= updated
 
     def _wait_until_rollout_done(self, deployment: V1Deployment, reason: str, timeout: float = 300) -> None:
-        """Wait until a change to the pod template of a deployment rolled out, see is_rollout_done"""
+        """Wait until a change to the pod template of a deployment rolled out, see _rollout_done"""
         name, _ = name_and_namespace(deployment)
         deadline = time.monotonic() + timeout
-        while not self.is_rollout_done(deployment):
+        while not self._rollout_done(deployment):
             if time.monotonic() > deadline:
                 raise OrchestratorException(
                     message=f"Deployment {name} did not roll out within {timeout:.0f} seconds after {reason}",
@@ -913,14 +813,8 @@ class KubernetesOrchestrator(Orchestrator):
             time.sleep(2)
         logger.info(f"Deployment {name} rolled out after {reason}")
 
-    def pods_of_deployment(self, deployment: V1Deployment) -> List[V1Pod]:
-        """
-        List the pods that the selector of a deployment matches
-
-        Args:
-            deployment: The deployment to list the pods for
-
-        """
+    def _pods_of(self, deployment: V1Deployment) -> List[V1Pod]:
+        """The pods the selector of a deployment matches"""
         _, namespace = name_and_namespace(deployment)
         return self.kube_client.list_namespaced_pod(namespace=namespace, label_selector=pod_selector(deployment)).items
 

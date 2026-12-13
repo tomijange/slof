@@ -73,7 +73,7 @@ class Engine:
 
     def __init__(
         self,
-        configuration_path=None,
+        configuration_path: str,
         database_path: str = DEFAULT_DATABASE,
         treatment_file=None,
         keep_sue=False,
@@ -82,7 +82,6 @@ class Engine:
         dashboard=False,
         time_factor: float = 1.0,
     ):
-        assert configuration_path is not None, "Configuration path must be specified"
         self.config = configuration_path
         """The path to the configuration file for this engine"""
         self.only = list(only)
@@ -166,7 +165,7 @@ class Engine:
 
     def run(
         self,
-        runs=None,
+        runs: int,
         orchestration_timeout: float = 60,
         randomize_variants=False,
     ):
@@ -177,8 +176,8 @@ class Engine:
         and the next one starts, unless fail_fast is set. Then the exception is raised as is, and main() tears down
         what it left. Raises an OxnException that lists the failed runs at the end.
         """
-        assert runs is not None, "Number of runs must be specified"
-        assert self.variants, "Load the experiment specification first"
+        if not self.variants:
+            raise OxnException("Load the experiment specification before running it")
         schedule = self.schedule(runs, randomize_variants=randomize_variants)
         self.database = Database(self.database_path)
         self.experiment_id = self.database.start_experiment(

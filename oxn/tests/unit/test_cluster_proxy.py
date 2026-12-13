@@ -211,7 +211,7 @@ class ProxiedClientTests(unittest.TestCase):
     def test_locust_stats_go_through_the_proxy(self, get):
         get.return_value.json.return_value = {"stats": []}
         generator = LocustKubernetesLoadgenerator.__new__(LocustKubernetesLoadgenerator)
-        generator.orchestrator = kubernetes_orchestrator()
+        generator.kubernetes = kubernetes_orchestrator()
         generator.target = mock.Mock(namespace="sue")
         generator.namespace = "oxn-loadgen"
         self.assertEqual(generator.get_stats_from_master(), {"stats": []})

@@ -45,6 +45,10 @@ In GOXN the `Orchestrator` base class only covered deploying the SUE and finding
 
 `KubernetesOrchestrator` implements the interface with its existing Kubernetes methods, which stay public for Kubernetes-only code: `get_deployment`, `get_pods`, `kill_pod`, `scale_deployment`, `restart_pods_of_deployment`, `is_deployment_ready`, `apply_security_context_to_deployment`, plus the new `get_workload_deployment` and `pods_of_deployment`. `set_deployment_env_parameter` and `get_deployment_env_parameters` are replaced by the interface methods. The SUE namespace, the ConfigMap names and keys and the selectors of the SUE's Prometheus and collector are constants at the top of `kubernetes_orchestrator.py` instead of literals in the treatments.
 
+```{note}
+[Change 53](53-kubernetes-api-and-errors.md) makes these methods private or removes them. Kubernetes-only code uses `deployment_of` and `set_security_context`.
+```
+
 **Why.** Every operation the treatments use also exists in Docker Compose: killing, scaling and restarting containers, changing environment variables, running `tc` in a container's network namespace and rewriting a mounted configuration file. Describing them once lets the treatments stay as they are when a Compose orchestrator is added.
 
 **What this breaks.** Own treatments that call `KubernetesOrchestrator` methods keep working if they subclass `KubernetesTreatment`, see [Treatments](#treatments). Code that called `set_deployment_env_parameter`, `get_deployment_env_parameters` or `patch_deployment_to_include_steering_sidecar_container` uses the interface methods instead.
@@ -166,5 +170,5 @@ Where a missing field has an obvious meaning, the code uses it: a deployment wit
 | The action keys of interface-only treatments still contain `kubernetes` or `kube`, for example `kubernetes_loss`. | Open, renaming them breaks the specs |
 | The SUE namespace and the names of the Prometheus and collector ConfigMaps are constants in `kubernetes_orchestrator.py`, not read from the spec. | Open |
 | `set_otel_collector_probabilistic_sampling_values` takes `hash_seed` but does not write it, as in GOXN. | Open |
-| `apply_security_context_to_deployment` returns an exit code and a message instead of raising, because `security_context_kubernetes` only logs them. | Open |
+| `apply_security_context_to_deployment` returns an exit code and a message instead of raising, because `security_context_kubernetes` only logs them. | Fixed in [change 53](53-kubernetes-api-and-errors.md#the-kubernetes-only-api) |
 | `ready()` ignores its `timeout` and checks once that the required services exist. | Open, as in GOXN |

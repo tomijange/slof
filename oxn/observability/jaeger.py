@@ -27,7 +27,6 @@ class Jaeger:
     """
 
     def __init__(self, orchestrator: Orchestrator, jaeger_service_name: str = "jaeger"):
-        assert orchestrator is not None
         self.orchestrator = orchestrator
         retries = Retry(total=5, backoff_factor=0.1, status_forcelist=[500, 502, 503, 504], raise_on_status=False)
         """Retry policy. Force retries on server errors"""

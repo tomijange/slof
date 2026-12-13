@@ -21,7 +21,6 @@ logger = logging.getLogger(__name__)
 
 class Prometheus:
     def __init__(self, orchestrator: Orchestrator, target: str = "sue"):
-        assert orchestrator is not None
         self.orchestrator = orchestrator
         retries = Retry(total=5, backoff_factor=0.1, status_forcelist=[500, 502, 503, 504], raise_on_status=False)
         self.session = orchestrator.http_session(max_retries=retries)

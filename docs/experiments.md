@@ -604,7 +604,7 @@ class RevisionHistoryTreatment(KubernetesTreatment[RevisionParams]):
     Params = RevisionParams
 
     def inject(self) -> None:
-        deployment = self.kubernetes.get_workload_deployment(self.params.workload)
+        deployment = self.kubernetes.deployment_of(self.params.workload)
         ...
 ```
 

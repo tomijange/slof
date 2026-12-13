@@ -11,10 +11,8 @@ class BaseLoadGenerator(ABC):
     """Abstract base class for load generators"""
 
     def __init__(self, orchestrator: Orchestrator, config: ExperimentSpec):
-        assert orchestrator is not None, "Orchestrator must not be None"
         self.orchestrator = orchestrator
         """A reference to the orchestrator instance"""
-        assert config is not None, "Config must not be None"
         self.config = config
         """The experiment spec"""
 

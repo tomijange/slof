@@ -23,7 +23,7 @@ import yaml
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 
-from oxn.common.errors import OrchestratorException
+from oxn.common.errors import OrchestratorException, OxnException
 from oxn.common.settings import GRAFANA_PORT
 from oxn.common.utils import time_string_to_seconds, utc_timestamp
 from oxn.models.experiment_spec import ExperimentSpec, MetricResponseDescription, PrometheusService
@@ -212,9 +212,12 @@ def build_dashboard(runner: "ExperimentRunner", key: str, pinned_at: Optional[fl
     A pinned dashboard ends at pinned_at and does not refresh.
     """
     spec: ExperimentSpec = runner.config
-    assert spec.experiment.services is not None, "Metric responses need experiment.services"
-    assert runner.experiment_start is not None, "The dashboard of a run starts with its load"
-    services = {service.target: service for service in spec.experiment.services.prometheus}
+    if runner.experiment_start is None:
+        raise OxnException("The dashboard of a run starts with its load, which has not started")
+    if spec.experiment.services is None or not spec.experiment.services.prometheus:
+        raise OxnException("The dashboard of a run needs a Prometheus in experiment.services")
+    prometheus = spec.experiment.services.prometheus
+    services = {service.target: service for service in prometheus}
     left, _ = _windows(spec)
     live = pinned_at is None
     end = pinned_at if pinned_at is not None else observed_until(runner)
@@ -240,7 +243,7 @@ def build_dashboard(runner: "ExperimentRunner", key: str, pinned_at: Optional[fl
         panels.append(_metric_panel(response, datasource, panel_id=len(panels) + 1, y=y))
         y += 10
     # the markers only use time(), so any Prometheus does. The one of target oxn outlives the SUE and its Prometheus
-    marker_service = services.get(MARKER_TARGET, spec.experiment.services.prometheus[0])
+    marker_service = services.get(MARKER_TARGET, prometheus[0])
     marker_source = {"type": "prometheus", "uid": datasource_uid(marker_service)}
     return {
         "uid": dashboard_uid(key),
