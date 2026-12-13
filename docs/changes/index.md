@@ -46,6 +46,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 39-setup-treatments-outlast-the-load
 40-evaluation-api
 42-container-logs
+43-slof-ui
 ```
 
 ## In order
@@ -93,6 +94,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 39 | [Setup treatments outlast the load](39-setup-treatments-outlast-the-load.md) | Setup treatments stay in place until Locust has stopped, so reverting a variant's image no longer fails requests at the end of the load. Load treatments are still cleaned under load |
 | 40 | [Evaluation API and figures](40-evaluation-api.md) | `slof.load` gives the results of an experiment as pandas frames keyed by run, variant, repetition and factors: measured data, SLIs over time, attainment, costs, the trade-off per variant and refined objectives. `slof.plot` draws timelines, trade-offs and attainment curves, and `slof evaluate` writes them with the report. Replaces `slof.evaluation.evaluate` |
 | 42 | [Container logs](42-container-logs.md) | `logs` in the spec stores the container logs of chosen pods with every run, completed or failed, including the log before a restart. `slof.logs` reads them |
+| 43 | [slof ui](43-slof-ui.md) | `slof ui --db FILE` serves a local Dash app on the results: runs, timelines of variants side by side with objectives and treatment bands, attainment against a cost with the Pareto front linked to the timelines, refined SLOs to download, and container logs. Needs the `ui` extra |
 
 ## GOXN and now
 
@@ -118,6 +120,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Cleanup after an error or ctrl-c | Two flags, a failed or interrupted deployment is left behind | `Engine.phase`, every phase from deployment to teardown is cleaned up | [16](16-refactorings.md#engine-phases) | [Architecture](../architecture.md#phases-and-cleanup) |
 | Results | `store.h5` under the spec path and a random run id, a YAML report with a t-test per treatment and response, `e3b0c442` as experiment key for every spec | A SQLite file with fixed tables, integer ids for experiments and runs, the variant, factors and status of every run, treatment times instead of label columns, the OpenSLO files of the spec, SQLAlchemy models in the `slof` package. Evaluation is not part of `oxn` | [16](16-refactorings.md#experiment-key), [21](21-experiment-matrix.md#results), [34](34-sqlite-results.md#the-database), [36](36-slo-evaluation.md#the-slos-section) | [Experiments](../experiments.md#results) |
 | SLOs and evaluation | No SLOs, a Welch t-test per treatment and response | OpenSLO v1 files in the spec, SLIs recorded as responses, `slof.load` with frames of attainment by budgeting method, costs, the trade-off and refined SLOs, figures, and `slof evaluate` | [36](36-slo-evaluation.md#slof-evaluate), [40](40-evaluation-api.md#loading-results) | [Experiments](../experiments.md#evaluation) |
+| Exploring results | A YAML report per run | `slof ui`, a local web app with the runs, their timelines side by side, the trade-off with the Pareto front, refined SLOs to download and container logs | [43](43-slof-ui.md#the-command) | [Experiments](../experiments.md#exploring-results-in-the-browser) |
 | Experiment variants | One spec file per combination of values, 23 `recommendation_k8_*` specs | A `matrix` section in one spec, one variant per combination, 5 `recommendation_k8_*` specs with 31 variants | [21](21-experiment-matrix.md#the-matrix-section), [22](22-matrix-specs.md#the-specs) | [Experiments](../experiments.md#matrix), [Experiment design](../experiment-design.md#the-specs-and-what-to-compare) |
 | Repetitions | `--times` repeats one spec in a row, a failed run stops the rest and `oxn` exits with 0 | Rounds that interleave the variants, a failed run is torn down and the next starts, exit status 1 | [21](21-experiment-matrix.md#running-the-variants) | [Experiments](../experiments.md#running-a-matrix) |
 | Length of a run | The times of the spec | The times of the spec, or `--time-factor` times faster to try a spec during development | [33](33-time-factor.md#the-option) | [Experiments](../experiments.md#running-an-experiment) |
@@ -162,8 +165,9 @@ What the changes so far leave open:
 | `--time-factor` does not speed up the SUE and keeps the `step` of responses. | [33](33-time-factor.md#known-limitations) |
 | There are no migrations of the database, a killed run stays `running`, and a failed run has no treatment rows. | [34](34-sqlite-results.md#known-limitations) |
 | Composite SLOs and other metric sources are rejected, refined objectives use the lowest attainment instead of a confidence interval, and carbon cannot weigh a static variant with the curve of a treated one. | [36](36-slo-evaluation.md#known-limitations) |
-| `t` stays on the timeline of a sped-up run, saving large figures is slow, and there is no interactive dashboard of results. | [40](40-evaluation-api.md#known-limitations) |
+| `t` stays on the timeline of a sped-up run, and saving large figures is slow. | [40](40-evaluation-api.md#known-limitations) |
 | Logs of pods that are gone when a run ends, lines Kubernetes already rotated away, and the logs of interrupted runs are not stored. | [42](42-container-logs.md#known-limitations) |
+| `slof ui` loads an experiment once per server, computes costs per request, cannot split the trade-off by a replayed day that is only part of a level's name, and serves without a login. | [43](43-slof-ui.md#known-limitations) |
 
 ## Writing a change page
 

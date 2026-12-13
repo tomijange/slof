@@ -811,3 +811,25 @@ Colors and columns follow the factors of the matrix. `hue` is what gets a color:
 `refined_slos(variant)` returns the SLOs with these objectives. They keep everything of the SLOs as written except the objectives, and carry annotations: `slof/experiment`, `slof/variant`, `slof/factor.<axis>`, `slof/runs`, `slof/margin`, `slof/attained.<objective>` (the lowest attainment), `slof/cost.<name>` (the mean over the runs) and `slof/time-factor` for a sped-up experiment. `slof.openslo.dump` writes them as YAML. They are candidates: run the next experiment with them, or judge an experiment against them with `slof.load(..., slos=[...])`.
 
 `exp.warnings` and the report list runs that were not evaluated, SLIs and costs without samples, a time factor other than 1, and a single run per variant, which says nothing about the spread between runs.
+
+### Exploring results in the browser
+
+`slof ui` serves a local web app on the results of a database, to explore an experiment instead of reading the report. It reads the same frames as `slof.load`, opens the file read-only and changes nothing. It needs Dash and Plotly, the `ui` extra:
+
+```bash
+pip install -e '.[ui]'                         # in the SLOF repository, the package is still called oxn
+slof ui                                        # oxn.sqlite in the working directory, the latest experiment
+slof ui --db results/sampling.sqlite --experiment 3 --port 8050
+```
+
+Then open `http://127.0.0.1:8050`. It serves on `127.0.0.1` by default, so only this machine reaches it. `--host 0.0.0.0` serves it to the network, without any login. The experiment can be switched in the page. Its tabs follow the loop of an experiment, compare runs, trade off, refine and rerun:
+
+| Tab | Shows |
+|---|---|
+| Runs | The warnings of the experiment, the runs evaluated over its window, and every run with its status, failed ones with their phase and error |
+| Timelines | The chosen variants side by side, one row per SLI, cost and the carbon intensity, every run a line over the minutes of its window. Dashed lines are the objectives. The bands a treatment recorded, such as those of `carbon_autoscale`, shade the columns, darker for a higher band |
+| Trade-off | The lowest attainment of an objective against the mean of a cost, one point per variant, optionally one panel per level of a factor. Bars span the cost of the variant's runs. Filled points are on the Pareto front of every objective and cost, the line joins the front of the pair shown, diamonds missed an objective. Clicking a point shows its variant in the timelines |
+| Refine | The refined objectives of the variants on the front, or of every variant, at a chosen margin, and a download of the refined SLOs of a variant, the file `slof evaluate` writes, to run the next experiment with |
+| Logs | The [container logs](#container-logs) of every run, failed ones included, filtered by a regular expression |
+
+The colors are those of `slof.plot`, so a variant looks the same as in the report. An experiment is loaded when first opened and kept while the server runs, so a database that oxn is still writing to shows new runs only after a restart of `slof ui`.

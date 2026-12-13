@@ -74,4 +74,4 @@ Colors follow `hue`, columns follow `columns`: the variant, a factor, factors, o
 | With many objectives and costs, most variants are on the front of `summary`, because each is best at something. The panels of `tradeoff` show the front of one objective and one cost. | By design |
 | Only a `thresholdMetric` has an attainment curve. The threshold of a `ratioMetric` is part of its query. | By design |
 | Saving the large figures of an experiment with many variants takes several seconds. | Open |
-| The figures are static images. There is no interactive dashboard of the results. | Open |
+| The figures are static images. There is no interactive dashboard of the results. | Resolved by [slof ui](43-slof-ui.md) |

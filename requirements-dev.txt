@@ -8,3 +8,5 @@ jsonschema==4.26.0
 # The locust files and oxn/loadgen/kubernetes/oxn_metrics.py run in the Locust pods, not in oxn.
 # Installed to type check them, at the version of LOCUST_IMAGE in oxn/common/settings.py
 locust==2.37.9
+# slof ui and its tests, the ui extra of setup.cfg
+dash==4.5.2

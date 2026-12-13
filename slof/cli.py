@@ -4,8 +4,9 @@ The slof command: evaluates the results oxn wrote
     slof experiments
     slof evaluate --experiment 3
     slof evaluate --db results/sampling.sqlite --experiment 1 --slos slos/shop.yaml --config evaluation.yaml
+    slof ui --db results/sampling.sqlite
 
-Both read oxn.sqlite in the working directory, where oxn writes it, or the file given with --db, as oxn does. For
+All read oxn.sqlite in the working directory, where oxn writes it, or the file given with --db, as oxn does. For
 anything the report does not show, use the same results in Python: slof.load, see slof.evaluation.results.
 """
 
@@ -90,6 +91,19 @@ def run_evaluation(arguments: argparse.Namespace) -> None:
     print(f"Report: {files['report']}")
 
 
+def run_ui(arguments: argparse.Namespace) -> None:
+    try:
+        import dash  # noqa: F401
+        import plotly  # noqa: F401
+    except ModuleNotFoundError as error:
+        from slof.ui import INSTALL
+
+        raise EvaluationError(f"slof ui needs {error.name}, install it with {INSTALL}") from error
+    from slof.ui import serve
+
+    serve(arguments.database, arguments.experiment, host=arguments.host, port=arguments.port)
+
+
 def _database_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--db",
@@ -139,6 +153,18 @@ def parser() -> argparse.ArgumentParser:
         "--no-figures", dest="figures", action="store_false", help="Write the report and CSV files only"
     )
     evaluation.add_argument("--out", help="Output folder, default reports/experiment-<id>")
+
+    ui = commands.add_parser(
+        "ui",
+        help="Explore the results in the browser: runs, timelines, trade-off and refined SLOs",
+        description="Serve a local web app on the results of a database, read-only: the runs of an experiment, their "
+        "timelines side by side, attainment against costs with the Pareto front, the refined SLOs to download, and "
+        "the container logs. Needs the ui extra with Dash.",
+    )
+    _database_option(ui)
+    ui.add_argument("--experiment", type=int, help="Experiment to open, default the latest. Others can be picked")
+    ui.add_argument("--host", default="127.0.0.1", help="Address to serve on, default 127.0.0.1, only this machine")
+    ui.add_argument("--port", type=int, default=8050, help="Port to serve on, default 8050")
     return root
 
 
@@ -147,6 +173,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     try:
         if arguments.command == "experiments":
             list_experiments(arguments.database)
+        elif arguments.command == "ui":
+            run_ui(arguments)
         else:
             run_evaluation(arguments)
     except (EvaluationError, OpenSloError, FileNotFoundError) as error:
