@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 from slof.database import DEFAULT_DATABASE, connect
 from slof.evaluation.config import EvaluationConfig, Window, from_spec_yaml
-from slof.evaluation.costs import JOULES_PER_KWH, aggregate, intensity_at
+from slof.evaluation.costs import JOULES_PER_KWH, aggregate, intensity_at, steps_of
 from slof.evaluation.data import (
     EvaluationError,
     ExperimentData,
@@ -37,7 +37,7 @@ from slof.evaluation.data import (
     load_experiment,
     samples_of_runs,
 )
-from slof.evaluation.indicators import SliData, counter_steps, sli_data
+from slof.evaluation.indicators import SliData, sli_data
 from slof.evaluation.objectives import attain, attainment_ratio
 from slof.evaluation.optimize import optimize_target, optimize_value, pareto
 from slof.models import LoadgenStat, Response, Span, Treatment, TreatmentRecord
@@ -638,7 +638,7 @@ class ExperimentResults:
                 inside = inside[(inside.timestamp >= run.start) & (inside.timestamp <= run.end)]
                 series = inside.groupby("timestamp", as_index=False)["value"].sum()
             else:
-                steps = counter_steps(frame, run.start, run.end)
+                steps = steps_of(cost, frame, run.start, run.end)
                 seconds = (steps["time"] - steps["since"]).where(lambda s: s > 0)
                 rate = steps["increase"] / seconds
                 if cost.aggregate == "carbon":

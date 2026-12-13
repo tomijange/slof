@@ -855,7 +855,21 @@ experiment:
 ```
 
 - **`window`**: `treatment` evaluates every run from the start of its first to the end of its last load-stage treatment, so a static variant and a treated one cover the same part of the load. A run without a load treatment uses its load. `load` uses the load of every run.
-- **`costs`**: lower is better for every cost. A cost carries its PromQL `query`, which `oxn` records during every run as the response `cost:<name>`, at the `step` and windows of the section. `target` names the Prometheus of `services`, and can be left out if the spec has only one. Costs with the same query and target share the response of the first of them, so energy and carbon above record Kepler once. Instead of `query`, a cost can name a metric `response` of the spec. `increase` is what a counter grew by in the window, summed over its series. A step in which a series dropped, because the pod that counted went away, gets the rate of the steps around it. `mean` is the mean of a gauge, summed over its series per sample. `carbon` is the increase of a joules counter times the intensity that the run's treatment records carry, such as those of `carbon_autoscale`, in gCO₂eq. A run without such records uses the `intensity` of the cost in gCO₂eq/kWh, or has no carbon.
+- **`costs`**: lower is better for every cost. A cost carries its PromQL `query`, which `oxn` records during every run as the response `cost:<name>`, at the `step` and windows of the section. `target` names the Prometheus of `services`, and can be left out if the spec has only one. Costs with the same query and target share the response of the first of them, so energy and carbon above record Kepler once. Instead of `query`, a cost can name a metric `response` of the spec. `increase` is what a counter grew by in the window, summed over its series. A step in which a series dropped, because the pod that counted went away, gets the rate of the steps around it. `mean` is the mean of a gauge, summed over its series per sample. `carbon` is the increase of a joules counter times the intensity that the run's treatment records carry, such as those of `carbon_autoscale`, in gCO₂eq. A run without such records uses the `intensity` of the cost in gCO₂eq/kWh, or has no carbon. With `gauge: true`, `increase` and `carbon` take a gauge of a rate per second instead of a counter, such as watts, and integrate it over time: each step between two samples counts with the mean of the two.
+
+Kepler splits only the active power of a node among its pods, by CPU time, so the energy of the SUE follows the work it does, and treatments that only change what it reserves cannot lower it. A gauge cost can charge the SUE a share of the node's idle power by its reservation, here its CPU limits against the node's allocatable CPU, at most all of it:
+
+```yaml
+      - name: carbon_reserved
+        query: >-
+          sum(rate(kepler_node_cpu_idle_joules_total{zone=~"package|dram"}[1m]))
+          * clamp_max(sum(kube_pod_container_resource_limits{namespace="system-under-evaluation", resource="cpu"})
+          / sum(kube_node_status_allocatable{resource="cpu"}), 1)
+        target: oxn
+        aggregate: carbon
+        gauge: true
+        unit: g
+```
 
 Without the section, runs are evaluated over the treatment window without costs. A response of the spec named like a derived one, `cost:<name>`, is an error. With `--time-factor`, the windows of the derived responses are sped up like those of the other responses. A spec whose SLIs and costs carry all its queries needs no `responses`.
 

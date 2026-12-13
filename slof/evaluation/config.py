@@ -47,6 +47,9 @@ class Cost(BaseModel):
     unit: Optional[str] = None
     intensity: Optional[float] = Field(default=None, ge=0)
     """carbon only: gCO2eq/kWh for runs whose treatments recorded no intensity. Without it, such runs have no carbon"""
+    gauge: bool = False
+    """increase and carbon only: the query is a gauge of a rate per second, such as watts, instead of a counter. It is
+    integrated over time, each step with the mean of its two samples, so carbon takes a power in watts"""
 
     @model_validator(mode="after")
     def _query_or_response(self) -> "Cost":
@@ -60,6 +63,12 @@ class Cost(BaseModel):
     def _intensity_for_carbon(self) -> "Cost":
         if self.intensity is not None and self.aggregate != "carbon":
             raise ValueError("intensity only applies to the carbon aggregate")
+        return self
+
+    @model_validator(mode="after")
+    def _gauge_to_integrate(self) -> "Cost":
+        if self.gauge and self.aggregate == "mean":
+            raise ValueError(f"cost {self.name}: gauge only applies to increase and carbon, mean takes a gauge anyway")
         return self
 
 

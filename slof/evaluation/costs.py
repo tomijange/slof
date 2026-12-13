@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from slof.evaluation.config import Cost
-from slof.evaluation.indicators import counter_steps
+from slof.evaluation.indicators import _labels_key, counter_steps
 
 JOULES_PER_KWH = 3.6e6
 
@@ -16,6 +16,38 @@ def intensity_at(records: pd.DataFrame, times: np.ndarray) -> np.ndarray:
     record_times = records["timestamp"].to_numpy(dtype=float)
     positions = np.searchsorted(record_times, times, side="right") - 1
     return records["intensity"].to_numpy(dtype=float)[np.clip(positions, 0, len(record_times) - 1)]
+
+
+def gauge_steps(frame: pd.DataFrame, start: float, end: float) -> pd.DataFrame:
+    """
+    A gauge of a rate per second integrated between consecutive samples in [start, end], summed over its series, in
+    the columns of counter_steps: since, time and increase
+
+    Each step gets the mean of its two samples times its seconds, such as joules for watts. The last sample before
+    start is the base of the first step, which counts for its part after start.
+    """
+    steps = []
+    for _, series in frame.dropna(subset=["value"]).groupby(frame["labels"].map(_labels_key), sort=False):
+        series = series.sort_values("timestamp")
+        before = series[series.timestamp < start].tail(1)
+        series = pd.concat([before, series[(series.timestamp >= start) & (series.timestamp <= end)]])
+        if len(series) < 2:
+            continue
+        times = series.timestamp.to_numpy(dtype=float)
+        values = series["value"].to_numpy(dtype=float)
+        since = np.maximum(times[:-1], start)
+        inside = np.clip(times[1:] - since, 0, None)
+        steps.append(
+            pd.DataFrame({"since": since, "time": times[1:], "increase": (values[:-1] + values[1:]) / 2 * inside})
+        )
+    if not steps:
+        return pd.DataFrame(columns=["since", "time", "increase"], dtype=float)
+    return pd.concat(steps).groupby("time", as_index=False).agg(since=("since", "min"), increase=("increase", "sum"))
+
+
+def steps_of(cost: Cost, frame: pd.DataFrame, start: float, end: float) -> pd.DataFrame:
+    """The steps of an increase or carbon cost: of a counter, or of a gauge integrated over time"""
+    return gauge_steps(frame, start, end) if cost.gauge else counter_steps(frame, start, end)
 
 
 def aggregate(cost: Cost, frame: pd.DataFrame, start: float, end: float, intensity: pd.DataFrame) -> Optional[float]:
@@ -31,7 +63,7 @@ def aggregate(cost: Cost, frame: pd.DataFrame, start: float, end: float, intensi
         if window.empty:
             return None
         return float(window.groupby("timestamp")["value"].sum().mean())
-    steps = counter_steps(frame, start, end)
+    steps = steps_of(cost, frame, start, end)
     if steps.empty:
         return None
     if cost.aggregate == "increase":

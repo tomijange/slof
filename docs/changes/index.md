@@ -50,6 +50,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 43-slof-ui
 44-carbon-curve
 45-collector-config
+46-gauge-costs
 ```
 
 ## In order
@@ -101,6 +102,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 43 | [slof ui](43-slof-ui.md) | `slof ui --db FILE` serves a local Dash app on the results: runs, timelines of variants side by side with objectives and treatment bands, attainment against a cost with the Pareto front linked to the timelines, refined SLOs to download, and container logs. Needs the `ui` extra |
 | 44 | [Carbon curve of the spec](44-carbon-curve.md) | `experiment.carbon` replays a carbon intensity curve and sorts it into bands, in mode `follow` or `fixed`. Treatments follow it with `bands`, one merge patch of their params per band. Every evaluation is stored in `carbon_record`. `carbon_autoscale` takes one state as params |
 | 45 | [Collector config reloaded in place](45-collector-config.md) | `collector_config` applies a JSON merge patch to the config of an OpenTelemetry collector and makes every pod reload it on SIGHUP through an ephemeral reloader container, without a restart, also per band of the carbon curve |
+| 46 | [Costs from a gauge of power](46-gauge-costs.md) | `gauge: true` lets an `increase` or `carbon` cost integrate a gauge of a rate per second, such as watts, over time. So a cost can charge the SUE a share of the node's idle power by what it reserves |
 
 ## GOXN and now
 
@@ -125,7 +127,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Treatments | Kubernetes and Docker-only treatments, `is_runtime()` per class, `treatment_keys`, Kubernetes objects in every Kubernetes treatment | No Docker-only treatments, one `Treatment` base class, packages by what a treatment changes, `TreatmentRegistry`. All but two use only the `Orchestrator` interface | [12](12-remove-docker-compose.md#treatments), [16](16-refactorings.md#treatment-modules), [19](19-treatment-params.md#treatment-registry), [20](20-orchestrator-interface.md#treatments), [31](31-treatment-stages.md#packages-by-what-a-treatment-changes) | [Experiments](../experiments.md#treatments) |
 | Cleanup after an error or ctrl-c | Two flags, a failed or interrupted deployment is left behind | `Engine.phase`, every phase from deployment to teardown is cleaned up | [16](16-refactorings.md#engine-phases) | [Architecture](../architecture.md#phases-and-cleanup) |
 | Results | `store.h5` under the spec path and a random run id, a YAML report with a t-test per treatment and response, `e3b0c442` as experiment key for every spec | A SQLite file with fixed tables, integer ids for experiments and runs, the variant, factors and status of every run, treatment times instead of label columns, the OpenSLO files of the spec, SQLAlchemy models in the `slof` package. Evaluation is not part of `oxn` | [16](16-refactorings.md#experiment-key), [21](21-experiment-matrix.md#results), [34](34-sqlite-results.md#the-database), [36](36-slo-evaluation.md#the-slos-section) | [Experiments](../experiments.md#results) |
-| SLOs and evaluation | No SLOs, a Welch t-test per treatment and response | OpenSLO v1 files in the spec, SLIs recorded as responses, `slof.load` with frames of attainment by budgeting method, costs, the trade-off and refined SLOs, figures, and `slof evaluate` | [36](36-slo-evaluation.md#slof-evaluate), [40](40-evaluation-api.md#loading-results) | [Experiments](../experiments.md#evaluation) |
+| SLOs and evaluation | No SLOs, a Welch t-test per treatment and response | OpenSLO v1 files in the spec, SLIs recorded as responses, `slof.load` with frames of attainment by budgeting method, costs of counters or of gauges of power, the trade-off and refined SLOs, figures, and `slof evaluate` | [36](36-slo-evaluation.md#slof-evaluate), [40](40-evaluation-api.md#loading-results), [46](46-gauge-costs.md#gauge-costs) | [Experiments](../experiments.md#evaluation) |
 | Exploring results | A YAML report per run | `slof ui`, a local web app with the runs, their timelines side by side, the trade-off with the Pareto front, refined SLOs to download and container logs | [43](43-slof-ui.md#the-command) | [Experiments](../experiments.md#exploring-results-in-the-browser) |
 | Experiment variants | One spec file per combination of values, 23 `recommendation_k8_*` specs | A `matrix` section in one spec, one variant per combination, 5 `recommendation_k8_*` specs with 31 variants | [21](21-experiment-matrix.md#the-matrix-section), [22](22-matrix-specs.md#the-specs) | [Experiments](../experiments.md#matrix), [Experiment design](../experiment-design.md#the-specs-and-what-to-compare) |
 | Repetitions | `--times` repeats one spec in a row, a failed run stops the rest and `oxn` exits with 0 | Rounds that interleave the variants, a failed run is torn down and the next starts, exit status 1 | [21](21-experiment-matrix.md#running-the-variants) | [Experiments](../experiments.md#running-a-matrix) |
@@ -176,6 +178,7 @@ What the changes so far leave open:
 | `t` stays on the timeline of a sped-up run, and saving large figures is slow. | [40](40-evaluation-api.md#known-limitations) |
 | One carbon curve per spec, and the treatments with bands change one after the other. | [44](44-carbon-curve.md#known-limitations) |
 | A band change of `collector_config` waits for the kubelet to update the ConfigMap, and the patched config is not validated. | [45](45-collector-config.md#known-limitations) |
+| A gauge cost is integrated at the `step` of the evaluation section, linearly between samples. | [46](46-gauge-costs.md#known-limitations) |
 | Logs of pods that are gone when a run ends, lines Kubernetes already rotated away, and the logs of interrupted runs are not stored. | [42](42-container-logs.md#known-limitations) |
 | `slof ui` loads an experiment once per server, computes costs per request, cannot split the trade-off by a replayed day that is only part of a level's name, and serves without a login. | [43](43-slof-ui.md#known-limitations) |
 

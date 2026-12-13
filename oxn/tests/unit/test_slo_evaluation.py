@@ -198,6 +198,24 @@ class CostTest(unittest.TestCase):
         constant = Cost(name="carbon", response="energy", aggregate="carbon", intensity=50)
         self.assertAlmostEqual(100, number(aggregate(constant, energy, 0, 20, pd.DataFrame())))
 
+    def test_a_gauge_of_watts_is_integrated_over_time(self):
+        # 2 series of watts, summed: 100 W then 300 W, as the mean of each step's two samples
+        watts = pd.concat(
+            [
+                frame([(0, 50.0), (10, 50.0), (20, 250.0)], {"a": 1}),
+                frame([(0, 50.0), (10, 50.0), (20, 50.0)], {"a": 2}),
+            ]
+        )
+        energy = Cost(name="energy", response="power", aggregate="increase", gauge=True)
+        self.assertAlmostEqual(100 * 10 + 200 * 10, number(aggregate(energy, watts, 0, 20, pd.DataFrame())))
+        # the step from the base sample before the window only counts for its part inside
+        self.assertAlmostEqual(100 * 5 + 200 * 10, number(aggregate(energy, watts, 5, 20, pd.DataFrame())))
+        carbon = Cost(name="carbon", response="power", aggregate="carbon", gauge=True)
+        records = pd.DataFrame({"timestamp": [0.0, 10.0], "intensity": [360.0, 720.0]})
+        self.assertAlmostEqual((1000 * 360 + 2000 * 720) / 3.6e6, number(aggregate(carbon, watts, 0, 20, records)))
+        with self.assertRaises(ValueError):
+            Cost(name="cpu", response="cpu", aggregate="mean", gauge=True)
+
     def test_mean_sums_series_per_timestamp(self):
         gauge = pd.concat([frame([(0, 1.0), (10, 3.0)], {"a": 1}), frame([(0, 1.0), (10, 1.0)], {"a": 2})])
         self.assertAlmostEqual(

@@ -957,6 +957,21 @@
           ],
           "title": "Intensity",
           "description": "carbon only: gCO2eq/kWh for runs whose treatments recorded no intensity. Without it, such runs have no carbon"
+        },
+        "gauge": {
+          "anyOf": [
+            {
+              "default": false,
+              "description": "increase and carbon only: the query is a gauge of a rate per second, such as watts, instead of a counter. It is\nintegrated over time, each step with the mean of its two samples, so carbon takes a power in watts",
+              "title": "Gauge",
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Gauge",
+          "description": "increase and carbon only: the query is a gauge of a rate per second, such as watts, instead of a counter. It is\nintegrated over time, each step with the mean of its two samples, so carbon takes a power in watts"
         }
       },
       "required": [
