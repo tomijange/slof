@@ -13,21 +13,22 @@ The results of one experiment as tidy pandas frames, for notebooks, scripts and 
 Every frame starts with the key columns run, variant, repetition and one column per factor of the matrix, so it can
 be grouped, merged and plotted by them. Time series carry timestamp, the unix time, and t, the seconds since the
 start of the run's window, so the runs of an experiment line up.
+
+ExperimentResults reads the frames from the database, caches them and adds the key columns. attainment, costs,
+curves, summary and refine compute from them.
 """
 
 import dataclasses
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
-import numpy as np
 import pandas as pd
 import yaml
 from sqlalchemy import Engine
 
 from slof.database import DEFAULT_DATABASE, connect
-from slof.evaluation import costs, refine, summary
+from slof.evaluation import attainment, costs, curves, refine, summary
 from slof.evaluation.config import Cost, EvaluationConfig, Window, from_spec_yaml
-from slof.evaluation.curves import replayed, weighed_with
 from slof.evaluation.data import (
     EvaluationError,
     ExperimentData,
@@ -45,17 +46,10 @@ from slof.evaluation.data import (
     spans_of_runs,
     treatments_of_runs,
 )
-from slof.evaluation.indicators import SliData, sli_data
-from slof.evaluation.objectives import ObjectiveInfo, attain, attainment_ratio
+from slof.evaluation.indicators import SliData
+from slof.evaluation.objectives import ObjectiveInfo
 from slof.evaluation.optimize import optimize_value
-from slof.openslo import (
-    Slo,
-    SloSet,
-    duration_seconds,
-    from_texts,
-    load_documents,
-    source_response,
-)
+from slof.openslo import Slo, SloSet, from_texts, load_documents, source_response
 
 KEYS = ["run", "variant", "repetition"]
 """The first columns of every frame, followed by one column per factor"""
@@ -196,7 +190,7 @@ class ExperimentResults:
             self._notes.append(weighing.note())
         self.factors: List[str] = list(dict.fromkeys(axis for run in experiment.runs for axis in run.factors))
         """The axes of the matrix, which every frame has as columns"""
-        self.objectives: List[ObjectiveInfo] = self._objectives()
+        self.objectives: List[ObjectiveInfo] = attainment.objectives_of(slos, experiment.time_factor)
         """Every objective of every SLO, in the order of the files"""
         clashes = {info.column for info in self.objectives} & {cost.name for cost in config.costs}
         if clashes:
@@ -373,7 +367,7 @@ class ExperimentResults:
                 self._cache.intensity[run_id] = intensity_records(self.engine, run_id)
             else:
                 own = self._carbon_records()
-                self._cache.intensity[run_id] = weighed_with(_of_run(own, run_id), self.weighing.reference)
+                self._cache.intensity[run_id] = curves.weighed_with(_of_run(own, run_id), self.weighing.reference)
         return self._cache.intensity[run_id]
 
     def carbon(self) -> pd.DataFrame:
@@ -394,20 +388,12 @@ class ExperimentResults:
         The curve every run replayed: keys, curve, its label, such as the day 2025-04-04, and follows, whether its
         treatments followed the bands of the curve. Empty for an experiment without experiment.carbon
         """
-        return self._cached(("replayed",), self._replayed)
-
-    def _replayed(self) -> pd.DataFrame:
-        spec = self.spec
-        records = self._carbon_records()
-        applied = set(records.loc[records["applied"], "run"])
-        recorded = set(records["run"])
-        rows = []
-        for run in self.experiment.runs:
-            curve = replayed(spec, run.factors)
-            if curve is None or run.id not in recorded:
-                continue
-            rows.append({**self._keys(run), "curve": curve["curve"], "follows": curve["follow"] and run.id in applied})
-        return pd.DataFrame(rows, columns=self.keys + ["curve", "follows"])
+        return self._cached(
+            ("replayed",),
+            lambda: self._with_keys(
+                curves.replayed_runs(self.spec, self.experiment.runs, self._carbon_records()), start_column=None
+            ),
+        )
 
     @property
     def curve(self) -> Optional[str]:
@@ -460,35 +446,6 @@ class ExperimentResults:
             )
         return self.slos
 
-    def _objectives(self) -> List[ObjectiveInfo]:
-        if self.slos is None:
-            return []
-        result = []
-        for name, slo in self.slos.slos.items():
-            indicator = self.slos.indicator(slo)
-            several = len(slo.spec.objectives) > 1
-            for index, objective in enumerate(slo.spec.objectives):
-                window = objective.time_slice_window
-                result.append(
-                    ObjectiveInfo(
-                        slo=name,
-                        index=index,
-                        column=f"{name}#{index + 1}" if several else name,
-                        label=objective.label(index),
-                        sli=indicator.metadata.name,
-                        kind="threshold" if indicator.spec.threshold_metric is not None else "ratio",
-                        budgeting_method=slo.spec.budgeting_method,
-                        op=objective.op,
-                        value=objective.value,
-                        target=objective.fraction,
-                        objective=objective,
-                        slice_seconds=(
-                            duration_seconds(window) / (self.experiment.time_factor or 1) if window else None
-                        ),
-                    )
-                )
-        return result
-
     def objective(self, name: str) -> ObjectiveInfo:
         """An objective by its column, or by the name of an SLO for its first objective"""
         for info in self.objectives:
@@ -503,16 +460,7 @@ class ExperimentResults:
     def _sli_data(self, run: RunWindow, sli: str) -> Optional[SliData]:
         key = (run.id, sli)
         if key not in self._cache.sli:
-            slos = self._need_slos()
-            indicators = slos.indicators()
-            if sli not in indicators:
-                raise EvaluationError(f"no SLI {sli}, the SLIs are: {', '.join(indicators)}")
-            indicator = indicators[sli]
-            frames: Dict[str, pd.DataFrame] = {
-                role: _of_run(self._samples(source_response(sli, role, source)), run.id)
-                for role, source in indicator.spec.sources()
-            }
-            self._cache.sli[key] = sli_data(indicator, frames, run.start, run.end)
+            self._cache.sli[key] = attainment.sli_of_run(self._need_slos(), sli, run, self._samples)
         return self._cache.sli[key]
 
     def sli(self, name: str) -> pd.DataFrame:
@@ -525,21 +473,9 @@ class ExperimentResults:
         if self.slos is not None and name not in self.slos.indicators():
             # an SLO's name is accepted for its SLI
             name = self.objective(name).sli
-        frames = []
-        for run in self.experiment.runs:
-            data = self._sli_data(run, name)
-            if data is None or data.empty:
-                continue
-            frame = data.frame.rename(columns={"time": "timestamp"})
-            if data.kind == "counts":
-                # a step without events, such as the empty one at the start of the window, has no ratio
-                frame = frame[frame["total"] > 0]
-                frame = frame.assign(value=(frame["good"] / frame["total"]).clip(upper=1))
-            elif data.kind == "raw":
-                frame = frame.rename(columns={"ratio": "value"})
-            frames.append(frame.assign(run=run.id))
-        frame = pd.concat(frames) if frames else pd.DataFrame(columns=["run", "timestamp", "value"])
-        return self._with_keys(frame)
+        return self._with_keys(
+            attainment.sli_frame({run.id: self._sli_data(run, name) for run in self.experiment.runs})
+        )
 
     def _cached(self, key: Tuple[Any, ...], compute: Callable[[], pd.DataFrame]) -> pd.DataFrame:
         if key not in self._cache.frames:
@@ -551,29 +487,12 @@ class ExperimentResults:
         Every run against every objective: keys, slo, objective (its column), label, attained, target, met and
         budget_used, the share of the error budget 1 - target the run used. Above 1, the objective was missed
         """
-        return self._cached(("attainment",), self._attainment)
-
-    def _attainment(self) -> pd.DataFrame:
-        rows = []
-        for run in self.experiment.runs:
-            for info in self.objectives:
-                result = attain(
-                    self._sli_data(run, info.sli), info.budgeting_method, info.objective, run.start, info.slice_seconds
-                )
-                rows.append(
-                    {
-                        **self._keys(run),
-                        "slo": info.slo,
-                        "objective": info.column,
-                        "label": info.label,
-                        "attained": result.attained,
-                        "target": result.target,
-                        "met": result.met,
-                        "budget_used": result.budget_used,
-                    }
-                )
-        columns = self.keys + ["slo", "objective", "label", "attained", "target", "met", "budget_used"]
-        return pd.DataFrame(rows, columns=columns)
+        return self._cached(
+            ("attainment",),
+            lambda: self._with_keys(
+                attainment.attainment_frame(self.experiment.runs, self.objectives, self._sli_data), start_column=None
+            ),
+        )
 
     def attainment_curve(self, objective: str, thresholds: Union[None, int, Sequence[float]] = None) -> pd.DataFrame:
         """
@@ -584,36 +503,9 @@ class ExperimentResults:
         threshold as written is always among them.
         """
         info = self.objective(objective)
-        if info.kind != "threshold":
-            raise EvaluationError(
-                f"{info.column} has a ratioMetric: its threshold is part of the query, so only a thresholdMetric "
-                "has an attainment curve"
-            )
-        datas = {run.id: self._sli_data(run, info.sli) for run in self.experiment.runs}
-        if thresholds is None or isinstance(thresholds, int):
-            observed = np.concatenate(
-                [data.frame["value"].to_numpy(dtype=float) for data in datas.values() if data is not None]
-                or [np.array([])]
-            )
-            observed = observed[np.isfinite(observed)]
-            if observed.size == 0:
-                return pd.DataFrame(columns=self.keys + ["threshold", "attained"])
-            # quantiles put the thresholds where the values are, so a few outliers do not stretch them
-            values = np.quantile(observed, np.linspace(0, 1, thresholds or 50))
-        else:
-            values = np.asarray(thresholds, dtype=float)
-        values = np.unique(np.append(values, [info.value] if info.value is not None else []))
-        rows = []
-        for run in self.experiment.runs:
-            data = datas[run.id]
-            if data is None:
-                continue
-            for value in values:
-                attained = attainment_ratio(
-                    data, info.budgeting_method, info.objective, run.start, info.slice_seconds, value=float(value)
-                )
-                rows.append({**self._keys(run), "threshold": float(value), "attained": attained})
-        return pd.DataFrame(rows, columns=self.keys + ["threshold", "attained"])
+        runs = self.experiment.runs
+        datas = {run.id: self._sli_data(run, info.sli) for run in runs} if info.kind == "threshold" else {}
+        return self._with_keys(attainment.attainment_curve(info, runs, datas, thresholds), start_column=None)
 
     # --- costs -------------------------------------------------------------------------------------------------------
 
@@ -635,15 +527,13 @@ class ExperimentResults:
 
     def _costs(self) -> pd.DataFrame:
         responses = self.config.cost_responses()
-        rows = []
-        for run in self.experiment.runs:
-            row = self._keys(run)
-            for cost in self.config.costs:
-                frame = _of_run(self._samples(responses[cost.name]), run.id)
-                intensity = self._intensity(run.id) if cost.aggregate == "carbon" else pd.DataFrame()
-                row[cost.name] = costs.aggregate(cost, frame, run.start, run.end, intensity)
-            rows.append(row)
-        return pd.DataFrame(rows, columns=self.keys + [cost.name for cost in self.config.costs])
+        frame = costs.of_runs(
+            self.config.costs,
+            self.experiment.runs,
+            lambda cost: self._samples(responses[cost.name]),
+            self._intensity,
+        )
+        return self._with_keys(frame, start_column=None)
 
     def cost_series(self, name: str) -> pd.DataFrame:
         """
@@ -653,15 +543,8 @@ class ExperimentResults:
         over its series for a mean cost. Summed over the window, rate times step gives the cost.
         """
         cost = self._cost(name)
-        response = self.config.cost_responses()[name]
-        frames = []
-        for run in self.experiment.runs:
-            intensity = self._intensity(run.id) if cost.aggregate == "carbon" else pd.DataFrame()
-            rates = costs.series(cost, _of_run(self._samples(response), run.id), run.start, run.end, intensity)
-            if rates is not None:
-                frames.append(rates.assign(run=run.id))
-        frame = pd.concat(frames) if frames else pd.DataFrame(columns=["run", "timestamp", "value"])
-        return self._with_keys(frame)
+        samples = self._samples(self.config.cost_responses()[name])
+        return self._with_keys(costs.series_of_runs(cost, self.experiment.runs, samples, self._intensity))
 
     # --- trade-offs --------------------------------------------------------------------------------------------------
 

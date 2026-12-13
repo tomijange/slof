@@ -1,11 +1,12 @@
 """The costs of a run over its evaluation window, see slof.evaluation.config.Cost"""
 
-from typing import Optional
+from typing import Callable, Optional, Sequence
 
 import numpy as np
 import pandas as pd
 
 from slof.evaluation.config import Cost
+from slof.evaluation.data import RunWindow
 from slof.evaluation.indicators import _labels_key, counter_steps
 
 JOULES_PER_KWH = 3.6e6
@@ -103,3 +104,42 @@ def series(
         else:
             return None
     return pd.DataFrame({"timestamp": steps["time"], "value": rate})
+
+
+Intensity = Callable[[int], pd.DataFrame]
+"""The intensity records a run's carbon is weighed with, by run id"""
+
+
+def _intensity_of(cost: Cost, run_id: int, intensity: Intensity) -> pd.DataFrame:
+    return intensity(run_id) if cost.aggregate == "carbon" else pd.DataFrame()
+
+
+def of_runs(
+    costs: Sequence[Cost], runs: Sequence[RunWindow], samples: Callable[[Cost], pd.DataFrame], intensity: Intensity
+) -> pd.DataFrame:
+    """
+    Every cost of every run over its window: run and one column per cost
+
+    samples gives the samples of a cost's response for every run, intensity is only read for carbon costs.
+    """
+    rows = []
+    for run in runs:
+        row = {"run": run.id}
+        for cost in costs:
+            frame = samples(cost)
+            row[cost.name] = aggregate(
+                cost, frame[frame["run"] == run.id], run.start, run.end, _intensity_of(cost, run.id, intensity)
+            )
+        rows.append(row)
+    return pd.DataFrame(rows, columns=["run"] + [cost.name for cost in costs])
+
+
+def series_of_runs(cost: Cost, runs: Sequence[RunWindow], samples: pd.DataFrame, intensity: Intensity) -> pd.DataFrame:
+    """A cost of every run over time, inside the run's window: run, timestamp and value, see series"""
+    frames = []
+    for run in runs:
+        frame = samples[samples["run"] == run.id]
+        rates = series(cost, frame, run.start, run.end, _intensity_of(cost, run.id, intensity))
+        if rates is not None:
+            frames.append(rates.assign(run=run.id))
+    return pd.concat(frames) if frames else pd.DataFrame(columns=["run", "timestamp", "value"])

@@ -13,10 +13,12 @@ factors, as oxn resolves them. slof does not import oxn, so this repeats the sma
 
 import datetime
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
 import pandas as pd
+
+from slof.evaluation.data import RunWindow
 
 PLACEHOLDER = re.compile(r"\$\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_-]+)*)\s*\}\}")
 """A placeholder like ${{ setup.day }}, as oxn.core.matrix matches it"""
@@ -99,6 +101,23 @@ def replayed(spec: Dict[str, Any], factors: Dict[str, Any]) -> Optional[Dict[str
     except KeyError:
         return None
     return {"curve": label(start), "follow": (mode or "follow") == "follow"}
+
+
+def replayed_runs(spec: Dict[str, Any], runs: Sequence[RunWindow], records: pd.DataFrame) -> pd.DataFrame:
+    """
+    The curve every run replayed: run, curve and follows, whether its treatments followed the bands of the curve
+
+    records are the carbon records of the runs, as data.carbon_records reads them. A run without records is left out.
+    """
+    applied = set(records.loc[records["applied"], "run"])
+    recorded = set(records["run"])
+    rows = []
+    for run in runs:
+        curve = replayed(spec, run.factors)
+        if curve is None or run.id not in recorded:
+            continue
+        rows.append({"run": run.id, "curve": curve["curve"], "follows": curve["follow"] and run.id in applied})
+    return pd.DataFrame(rows, columns=["run", "curve", "follows"])
 
 
 def weighed_with(own: pd.DataFrame, reference: pd.DataFrame) -> pd.DataFrame:

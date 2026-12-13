@@ -48,5 +48,5 @@ The new modules hold functions that take the API client they use, such as `confi
 
 ## Known limitations
 
-- `results.py` is still the largest module of `slof`, as `ExperimentResults` is the facade of every frame.
+- `results.py` is still the largest module of `slof`, as `ExperimentResults` is the facade of every frame. [Change 55](55-evaluation-functions.md) moves what it computes into modules of functions.
 - Most of what is left in `kubernetes_orchestrator.py` beyond the interface is the API from GOXN that treatments built on `KubernetesTreatment` use, such as `get_deployment` and `restart_pods_of_deployment`. [Change 53](53-kubernetes-api-and-errors.md) makes them private.
