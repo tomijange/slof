@@ -59,6 +59,25 @@ class SpecificationTest(unittest.TestCase):
         with self.assertRaises(OxnException):
             validate_syntax(self.loaded_spec)
 
+    def test_container_logs_keep_the_last_lines_of_every_container_by_default(self):
+        self.assertEqual(validate_syntax(self.loaded_spec).experiment.logs, [])
+        self.loaded_spec["experiment"]["logs"] = [
+            {"namespace": "sue", "label_selector": "app.kubernetes.io/name", "label": "opentelemetry-collector"},
+            {"namespace": "sue", "label_selector": "app", "label": "jaeger", "container": "jaeger", "tail_lines": None},
+        ]
+        first, second = validate_syntax(self.loaded_spec).experiment.logs
+        self.assertEqual((first.container, first.tail_lines), (None, 10000))
+        self.assertEqual((second.container, second.tail_lines), ("jaeger", None))
+
+    def test_syntax_bad_container_logs(self):
+        for bad in ({"tail_lines": 0}, {"lines": 5}):
+            with self.subTest(bad=bad):
+                self.loaded_spec["experiment"]["logs"] = [
+                    {"namespace": "sue", "label_selector": "app", "label": "jaeger", **bad}
+                ]
+                with self.assertRaises(OxnException):
+                    validate_syntax(self.loaded_spec)
+
     def test_syntax_bad_unknown_response_type(self):
         self.loaded_spec["experiment"]["responses"][0]["my_metric_response_no_params"]["type"] = "log"
         with self.assertRaises(OxnException):

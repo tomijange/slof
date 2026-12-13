@@ -3,7 +3,7 @@ The tables of the results database, as SQLAlchemy models
 
 An Experiment is one call of oxn with a spec. A Run is one execution of one variant of that spec. SQLite numbers
 both. Everything a run measured belongs to it: its treatments with their records, its responses with their metric
-samples or spans, and the request statistics of the load generator.
+samples or spans, the request statistics of the load generator, and the container logs the spec asked for.
 
 Times are UTC unix timestamps in seconds, except the microseconds of spans. JSON columns hold dicts or lists.
 
@@ -109,6 +109,7 @@ class Run(Base):
     treatments: Mapped[List["Treatment"]] = relationship(back_populates="run")
     responses: Mapped[List["Response"]] = relationship(back_populates="run")
     loadgen_stats: Mapped[List["LoadgenStat"]] = relationship(back_populates="run")
+    logs: Mapped[List["Log"]] = relationship(back_populates="run")
 
 
 class Treatment(Base):
@@ -230,3 +231,27 @@ class LoadgenStat(Base):
     median_response_time: Mapped[Optional[float]]
 
     run: Mapped[Run] = relationship(back_populates="loadgen_stats")
+
+
+class Log(Base):
+    """
+    The log of one container of one pod, as Kubernetes kept it when the run ended, see experiment.logs in the spec
+
+    Stored for completed and failed runs alike, as their logs tell what went wrong.
+    """
+
+    __tablename__ = "container_log"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("run.id"), index=True)
+    namespace: Mapped[str]
+    pod: Mapped[str]
+    container: Mapped[str]
+    previous: Mapped[bool]
+    """Whether this is the log of the container's run before it restarted"""
+    captured_at: Mapped[float]
+    """When oxn read it"""
+    text: Mapped[str] = mapped_column(Text)
+    """The last lines of the log, as many as the spec keeps, each starting with an RFC 3339 timestamp"""
+
+    run: Mapped[Run] = relationship(back_populates="logs")

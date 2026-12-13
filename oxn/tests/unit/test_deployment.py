@@ -18,7 +18,8 @@ from oxn.core.validation import (
     read_experiment_specification,
     validate_syntax,
 )
-from oxn.models.experiment_spec import DeploymentDescription, HelmRelease, ImageBuild
+from oxn.models.experiment_spec import ContainerLogs, DeploymentDescription, HelmRelease, ImageBuild
+from oxn.models.workload import WorkloadSelector
 from oxn.orchestration.deployment import Deployment
 from oxn.tests.unit.spec_mocks import mock_database
 
@@ -426,6 +427,63 @@ class EngineStoreTest(unittest.TestCase):
         database, generator = self._run(runner)
         database.set_load.assert_called_once_with(1, generator.loadgen_start_time, generator.loadgen_stop_time)
         database.write_loadgen_stats.assert_called_once_with(1, generator.request_stats.return_value)
+
+
+class EngineLogsTest(unittest.TestCase):
+    SOURCE = ContainerLogs(namespace="sue", label_selector="app", label="collector", container="otel", tail_lines=10)
+    WORKLOAD = WorkloadSelector("sue", "app", "collector")
+
+    def _run(self, ready=True, get_logs_error=None):
+        spec = mock.MagicMock()
+        spec.experiment.logs = [self.SOURCE]
+        runner = mock.MagicMock()
+        runner.treatments = {}
+        runner.observer.variables.return_value = {}
+        engine = Engine(configuration_path="spec.yml")
+        engine.variants = single_variant(spec)
+        database = mock_database(self)
+        database.write_logs.return_value = 1
+        calls = mock.MagicMock()
+        calls.attach_mock(database.write_logs, "write_logs")
+        with (
+            mock.patch("oxn.core.engine.KubernetesOrchestrator") as orchestrator,
+            mock.patch("oxn.core.engine.LocustKubernetesLoadgenerator"),
+            mock.patch("oxn.core.engine.ExperimentRunner", return_value=runner),
+        ):
+            calls.attach_mock(orchestrator.return_value.teardown, "teardown")
+            orchestrator.return_value.ready.return_value = ready
+            orchestrator.return_value.get_logs.side_effect = get_logs_error
+            try:
+                engine.run(runs=1, orchestration_timeout=1)
+            except OxnException:
+                pass
+        return database, orchestrator.return_value, [name for name, _, _ in calls.mock_calls]
+
+    def test_a_completed_run_stores_the_logs_before_the_teardown(self):
+        database, orchestrator, order = self._run()
+        orchestrator.get_logs.assert_called_once_with(self.WORKLOAD, container="otel", tail_lines=10)
+        database.write_logs.assert_called_once_with(1, orchestrator.get_logs.return_value)
+        self.assertEqual(order, ["write_logs", "teardown"])
+        database.end_run.assert_called_once_with(1, "completed")
+
+    def test_a_failed_run_stores_the_logs_before_the_teardown(self):
+        database, orchestrator, order = self._run(ready=False)
+        database.write_logs.assert_called_once_with(1, orchestrator.get_logs.return_value)
+        self.assertEqual(order, ["write_logs", "teardown"])
+        self.assertEqual(database.end_run.call_args.args[:2], (1, "failed"))
+
+    def test_logs_that_cannot_be_read_are_skipped_and_the_run_goes_on(self):
+        for error in (ApiException(status=500), OxnException(message="no pods")):
+            with self.subTest(error=error), self.assertLogs("oxn.core.engine", "WARNING") as logs:
+                database, orchestrator, order = self._run(get_logs_error=error)
+                database.write_logs.assert_not_called()
+                self.assertEqual(order, ["teardown"])
+                database.end_run.assert_called_once_with(1, "completed")
+                self.assertIn("Skipping the logs of container otel", logs.output[0])
+
+    def test_a_failed_run_whose_logs_cannot_be_read_is_still_torn_down(self):
+        database, orchestrator, order = self._run(ready=False, get_logs_error=ApiException(status=500))
+        self.assertEqual(order, ["teardown"])
 
 
 class EnginePhaseTest(unittest.TestCase):

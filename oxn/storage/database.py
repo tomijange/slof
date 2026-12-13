@@ -1,7 +1,7 @@
 """
 Purpose: Stores what experiments measure in the SQLite database of SLOF results.
-Functionality: Records experiments with their OpenSLO files and runs, and writes responses, treatments, the records of treatments and the
-    request statistics of the load generator as rows of the models in slof.models.
+Functionality: Records experiments with their OpenSLO files and runs, and writes responses, treatments, the records of treatments, the
+    request statistics of the load generator and container logs as rows of the models in slof.models.
 Connection: The Engine writes every run through it. Evaluation reads the database with the slof package, not oxn.
 """
 
@@ -13,11 +13,13 @@ from sqlalchemy import insert, update
 from sqlalchemy.orm import Session
 
 from oxn.common.utils import utc_timestamp
+from oxn.models.workload import ContainerLog
 from oxn.observability.responses import MetricResponseVariable, TraceResponseVariable
 from slof.database import connect
 from slof.models import (
     Experiment,
     LoadgenStat,
+    Log,
     MetricSample,
     Response,
     ResponseType,
@@ -215,6 +217,24 @@ class Database:
             for entry in stats
         ]
         self._insert(LoadgenStat, rows)
+        return len(rows)
+
+    def write_logs(self, run_id: int, logs: Iterable[ContainerLog]) -> int:
+        """Store container logs of a run, one row per container and run of it. Returns the rows written"""
+        captured_at = utc_timestamp()
+        rows = [
+            {
+                "run_id": run_id,
+                "namespace": log.namespace,
+                "pod": log.instance,
+                "container": log.container,
+                "previous": log.previous,
+                "captured_at": captured_at,
+                "text": log.text,
+            }
+            for log in logs
+        ]
+        self._insert(Log, rows)
         return len(rows)
 
     def _insert(self, model: type, rows: List[Dict[str, Any]]) -> None:

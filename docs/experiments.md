@@ -127,6 +127,7 @@ experiment:
 - **`treatments`** run in the listed order. Each one has a name, an `action`, `params` and when it runs, see [Treatments](#treatments).
 - **`slos`** names OpenSLO files. `oxn` records the queries of their SLIs and stores the files with the experiment, see [SLOs](#slos).
 - **`evaluation`** sets the window and the costs `slof evaluate` uses, see [Evaluation](#evaluation).
+- **`logs`** names the pods whose container logs `oxn` stores with every run, also a failed one, see [Container logs](#container-logs).
 - **`loadgen`** configures [Locust](tools/locust.md). `target` is required: the service the load goes to. `oxn` runs Locust inside the cluster, in `locustio/locust:2.37.9` or the image in `image`, see [Own image](tools/locust.md#own-image).
 
 ## Matrix
@@ -610,11 +611,31 @@ The tables are SQLAlchemy models in the `slof` package, `slof/models.py`, which 
 | `metric_sample` (`MetricSample`) | Value of a metric response | `id`, `run_id`, `response_name`, `timestamp`, `value`, `labels` (JSON of the Prometheus labels) |
 | `span` (`Span`) | Span of a trace response | `id`, `run_id`, `response_name`, `trace_id`, `span_id`, `operation`, `service`, `start_us`, `duration_us` |
 | `slo_document` (`SloDocument`) | OpenSLO file of `slos` | `experiment_id`, `path` (as the spec resolved it), `yaml` (the text of the file). Files written before this table existed lack it, `connect` adds it |
+| `container_log` (`Log`) | Container of a pod in `logs`, and its run before a restart | `id`, `run_id`, `namespace`, `pod`, `container`, `previous` (the log before the container restarted), `captured_at`, `text` (the last lines, each starting with an RFC 3339 timestamp) |
 | `loadgen_stat` (`LoadgenStat`) | Endpoint and method of the load | `id`, `run_id`, `method`, `name`, `requests`, `failures`, `avg_response_time`, `min_response_time`, `max_response_time`, `median_response_time` in milliseconds. The in-cluster Locust adds its total as `Aggregated` |
 
 Times are UTC unix timestamps in seconds, except the microseconds of spans. `status` is `running` while a run runs, then `completed`, `failed` or `interrupted` (ctrl-c or an error `oxn` did not expect). A run that `oxn` could not end, for example because the process was killed, stays `running`. A response without data has no row in `response`. The engine writes each table as soon as it has the data, so an interrupted series keeps the runs it finished.
 
 `metric_sample` and `span` refer to their row in `response` by `run_id` and `response_name`, and `treatment_record` to its row in `treatment` by `run_id` and `treatment_name`. SQLite checks these foreign keys.
+
+### Container logs
+
+Metrics show that something went wrong in a run, logs often say why. The SUE is torn down after every run, and its logs go with it. `logs` keeps the logs of chosen pods in the database:
+
+```yaml
+experiment:
+  logs:
+    - { namespace: system-under-evaluation, label_selector: app.kubernetes.io/name, label: opentelemetry-collector }
+    - namespace: system-under-evaluation
+      label_selector: app.kubernetes.io/name
+      label: jaeger
+      container: jaeger                     # optional, every container of the pod by default
+      tail_lines: 50000                     # optional, 10000 by default, null for all that Kubernetes keeps
+```
+
+Every pod with the label counts, whatever created it, so a DaemonSet such as the collector works like a deployment. `oxn` reads the logs while the SUE still runs: in the storing phase of a completed run, and before a failed run is torn down, which is when they matter most. A container that restarted also gets the log of its previous run, which holds why it stopped. Each line starts with the time Kubernetes received it, so it lines up with the samples of the run.
+
+Logs are for finding out what happened, not for the evaluation. A log that cannot be read or stored is skipped with a warning, and the run goes on.
 
 ### Reading results
 
@@ -643,7 +664,15 @@ Every frame starts with the same **key columns**: `run`, `variant`, `repetition`
 | `intensity()` | Record with a carbon intensity | `t`, `timestamp`, `intensity` in gCO₂eq/kWh |
 | `loadgen()` | Endpoint of the load | `method`, `name`, `requests`, `failures` and response times |
 
-Runs that failed or have no load window are left out and listed in `exp.warnings`. The frames are read when first asked for and kept, so calling a method again is cheap. For queries of your own, the tables are SQLAlchemy models in `slof.models`:
+Runs that failed or have no load window are left out and listed in `exp.warnings`. `slof.logs` covers them as well: it gives the [container logs](#container-logs) of every run of an experiment, with the run's `variant` and `status`:
+
+```python
+logs = slof.logs("oxn.sqlite", 3)  # run, variant, status, namespace, pod, container, previous, captured_at, text
+failed = logs[logs.status == "failed"]
+lines = logs.assign(line=logs.text.str.splitlines()).explode("line")  # one row per line
+```
+
+The frames of `load` are read when first asked for and kept, so calling a method again is cheap. For queries of your own, the tables are SQLAlchemy models in `slof.models`:
 
 ```python
 from sqlalchemy import select

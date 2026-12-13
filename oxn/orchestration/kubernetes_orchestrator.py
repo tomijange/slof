@@ -26,7 +26,13 @@ from oxn.common.log import log_exception
 from oxn.common.settings import JAEGER_PORT, PROMETHEUS_PORT
 from oxn.models.experiment_spec import ExperimentSpec, ServiceReference, Services
 from oxn.models.orchestrator import Orchestrator
-from oxn.models.workload import AutoscalerSettings, ContainerResources, WorkloadInstance, WorkloadSelector
+from oxn.models.workload import (
+    AutoscalerSettings,
+    ContainerLog,
+    ContainerResources,
+    WorkloadInstance,
+    WorkloadSelector,
+)
 from oxn.orchestration.cluster_proxy import ClusterProxy
 from oxn.orchestration.deployment import Deployment
 from oxn.orchestration.kubernetes_objects import name_and_namespace, pod_containers, pod_selector
@@ -336,6 +342,41 @@ class KubernetesOrchestrator(Orchestrator):
             phase = (pod.status.phase if pod.status else None) or "Unknown"
             instances.append(WorkloadInstance(name=name, namespace=namespace, state=phase, running=phase == "Running"))
         return instances
+
+    def get_logs(
+        self, workload: WorkloadSelector, container: Optional[str] = None, tail_lines: Optional[int] = None
+    ) -> List[ContainerLog]:
+        # any pod with the label, so a DaemonSet or StatefulSet such as the collector works as well as a deployment
+        logs = []
+        for pod in self.get_pods(workload.namespace, workload.label_selector, workload.label):
+            name, namespace = name_and_namespace(pod)
+            names = [c.name for c in pod.spec.containers] if pod.spec else []
+            if container is not None:
+                if container not in names:
+                    raise OrchestratorResourceNotFoundException(
+                        message=f"Pod {name} with {workload} has no container {container}",
+                        explanation=f"Its containers are {', '.join(names)}",
+                    )
+                names = [container]
+            restarted = {
+                status.name
+                for status in (pod.status.container_statuses if pod.status else None) or []
+                if status.restart_count
+            }
+            for each in names:
+                for previous in (True, False) if each in restarted else (False,):
+                    text = self.kube_client.read_namespaced_pod_log(
+                        name,
+                        namespace,
+                        container=each,
+                        previous=previous,
+                        tail_lines=tail_lines,
+                        timestamps=True,
+                    )
+                    logs.append(
+                        ContainerLog(instance=name, namespace=namespace, container=each, previous=previous, text=text)
+                    )
+        return logs
 
     def kill_instance(self, instance: WorkloadInstance) -> None:
         self.kill_pod(client.V1Pod(metadata=client.V1ObjectMeta(name=instance.name, namespace=instance.namespace)))

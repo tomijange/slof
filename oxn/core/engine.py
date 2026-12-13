@@ -20,6 +20,7 @@ from oxn.core.runner import ExperimentRunner
 from oxn.core.validation import ExperimentVariant, load_variants
 from oxn.loadgen.locust_kubernetes import LocustKubernetesLoadgenerator
 from oxn.models.experiment_spec import ExperimentSpec
+from oxn.models.workload import WorkloadSelector
 from oxn.observability.dashboard import RunDashboard
 from oxn.orchestration.kubernetes_orchestrator import KubernetesOrchestrator
 from oxn.storage import Database
@@ -228,6 +229,9 @@ class Engine:
             self._run_once(experiment, run_id=run_id, orchestration_timeout=orchestration_timeout)
         except OxnException as e:
             self.database.end_run(run_id, RunStatus.FAILED, phase=self.phase.value, error=str(e))
+            if self.phase.sue_deployed:
+                # the logs tell why it failed, and go with the SUE
+                self._store_logs(run_id)
             if self.fail_fast:
                 raise
             log_exception(logger, e)
@@ -307,6 +311,7 @@ class Engine:
         self.runner.clean_treatments(stage="setup")
         self._enter(Phase.STORING)
         self._store(run_id)
+        self._store_logs(run_id)
         self.teardown()
 
     def _store(self, run_id: int):
@@ -341,6 +346,27 @@ class Engine:
                 continue
             rows = self.database.write_response(run_id, response)
             logger.info(f"Stored {response.name} with {rows} rows")
+
+    def _store_logs(self, run_id: int):
+        """
+        Store the container logs the spec asks for, while the SUE still runs
+
+        Logs only help to find out what happened, so one that cannot be read or stored is skipped with a warning.
+        Failing here would lose the run, or keep a failed one from being torn down.
+        """
+        assert self.database is not None
+        if self.spec is None or self.orchestrator is None:
+            return
+        for source in self.spec.experiment.logs:
+            workload = WorkloadSelector(source.namespace, source.label_selector, source.label)
+            what = f"container {source.container} of the pods" if source.container else "the pods"
+            try:
+                logs = self.orchestrator.get_logs(workload, container=source.container, tail_lines=source.tail_lines)
+                rows = self.database.write_logs(run_id, logs)
+            except Exception as e:
+                logger.warning(f"Skipping the logs of {what} with {workload}: {e}")
+                continue
+            logger.info(f"Stored {rows} logs of {what} with {workload}")
 
     def _finish_dashboard(self):
         """Pin the live dashboard of the run, if it has one"""

@@ -483,6 +483,23 @@ class Loadgen(SpecModel):
         return image
 
 
+class ContainerLogs(SpecModel):
+    """
+    The pods whose container logs oxn stores with every run, read before the SUE is torn down, also when the run
+    failed. Pods that are gone by then are not covered
+    """
+
+    namespace: str
+    label_selector: str
+    """The label key, for example app.kubernetes.io/name"""
+    label: str
+    """The value of the label, for example opentelemetry-collector. Any pod with it counts, of any kind of workload"""
+    container: Optional[str] = None
+    """The container to read, every container of the pod if empty"""
+    tail_lines: Optional[int] = Field(default=10000, gt=0)
+    """The last lines of each log to keep, null for all that Kubernetes keeps. Each line starts with its time"""
+
+
 class Slos(SpecModel):
     """
     The OpenSLO files of the experiment. oxn records every query of their SLIs as a metric response named
@@ -572,6 +589,8 @@ class Experiment(SpecModel):
     """The SLOs of the experiment, stored with it for slof evaluate"""
     evaluation: Optional[EvaluationConfig] = None
     """How slof evaluate weighs the runs: the window and the costs the SLOs are traded against"""
+    logs: List[ContainerLogs] = Field(default_factory=list)
+    """Container logs to store with every run, for finding out later what went wrong in it"""
 
     _slo_texts: Dict[str, str] = PrivateAttr(default_factory=dict)
 

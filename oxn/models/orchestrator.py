@@ -14,7 +14,13 @@ import requests
 from urllib3.util import Retry
 
 from oxn.models.experiment_spec import ServiceReference
-from oxn.models.workload import AutoscalerSettings, ContainerResources, WorkloadInstance, WorkloadSelector
+from oxn.models.workload import (
+    AutoscalerSettings,
+    ContainerLog,
+    ContainerResources,
+    WorkloadInstance,
+    WorkloadSelector,
+)
 
 
 class Orchestrator(ABC):
@@ -173,6 +179,19 @@ class Orchestrator(ABC):
 
         Returns right away if nothing changed. reason says what changed, for the log. Raises an OrchestratorException
         if the rollout does not finish in time.
+        """
+
+    @abstractmethod
+    def get_logs(
+        self, workload: WorkloadSelector, container: Optional[str] = None, tail_lines: Optional[int] = None
+    ) -> List[ContainerLog]:
+        """
+        Return the logs of the containers of every copy of a workload, or of one container, the last tail_lines
+        lines of each, all of them for None
+
+        A container that restarted gets its previous log as well, so the reason it stopped is not lost. Copies that
+        are gone are not covered: their logs went with them. Raises an OrchestratorResourceNotFoundException if no
+        copy exists.
         """
 
     # Network faults with tc netem, inside every copy of a workload

@@ -1,7 +1,8 @@
 """
 Purpose: Names the parts of the SUE that treatments act on, independent of the orchestrator.
 Functionality: WorkloadSelector selects a workload, WorkloadInstance is one running copy of it, ContainerResources
-    are the compute resources of one container of it, AutoscalerSettings a load-based autoscaler of it.
+    are the compute resources of one container of it, AutoscalerSettings a load-based autoscaler of it, ContainerLog
+    the log of one container of one copy.
 Connection: Treatments pass them to the methods of oxn.models.orchestrator.Orchestrator. PodSelectorParams in
     oxn/models/treatment_params.py builds a WorkloadSelector from the params of a treatment.
 """
@@ -70,3 +71,17 @@ class AutoscalerSettings:
     """The target mean CPU use in percent of the request. None if the autoscaler scales by something else"""
     scale_down_stabilization: Optional[float] = None
     """Seconds the autoscaler looks back before it removes replicas, None for the orchestrator's default"""
+
+
+@dataclass(frozen=True)
+class ContainerLog:
+    """What one container of one copy of a workload wrote to its log, as the orchestrator keeps it"""
+
+    instance: str
+    """The copy, a pod on Kubernetes"""
+    namespace: str
+    container: str
+    previous: bool
+    """Whether this is the log of the container's previous run, before it restarted"""
+    text: str
+    """The lines, each starting with the time the orchestrator received it"""

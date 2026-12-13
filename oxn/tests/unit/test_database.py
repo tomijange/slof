@@ -14,6 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+import slof
+from oxn.models.workload import ContainerLog
 from oxn.observability.responses import MetricResponseVariable, TraceResponseVariable
 from oxn.storage import Database
 from slof import connect
@@ -168,6 +170,29 @@ class DatabaseTest(unittest.TestCase):
             (stat.method, stat.name, stat.requests, stat.failures, stat.avg_response_time, stat.median_response_time),
             ("GET", "/", 10, 1, 12.5, None),
         )
+
+    def test_container_logs_of_completed_and_failed_runs(self):
+        failed = self.database.start_run(self.experiment, number=2, repetition=1, variant="a=2", factors={"a": 2})
+        self.database.end_run(self.run_id, RunStatus.COMPLETED)
+        self.database.end_run(failed, RunStatus.FAILED, phase="load", error="broken")
+        collector = ContainerLog(instance="otel-0", namespace="sue", container="otel", previous=False, text="a\nb\n")
+        crashed = ContainerLog(instance="otel-0", namespace="sue", container="otel", previous=True, text="oom\n")
+        self.assertEqual(self.database.write_logs(self.run_id, [collector]), 1)
+        self.assertEqual(self.database.write_logs(failed, [collector, crashed]), 2)
+        self.assertEqual(self.database.write_logs(failed, []), 0)
+        (log,) = self.run_row().logs
+        self.assertEqual((log.pod, log.container, log.previous, log.text), ("otel-0", "otel", False, "a\nb\n"))
+
+        frame = slof.logs(self.path, self.experiment)
+        self.assertEqual(
+            frame[["run", "variant", "status", "pod", "container", "previous", "text"]].values.tolist(),
+            [
+                [self.run_id, "a=1", "completed", "otel-0", "otel", False, "a\nb\n"],
+                [failed, "a=2", "failed", "otel-0", "otel", True, "oom\n"],
+                [failed, "a=2", "failed", "otel-0", "otel", False, "a\nb\n"],
+            ],
+        )
+        self.assertTrue(slof.logs(self.path, self.experiment + 1).empty)
 
     def test_reopening_appends_to_the_same_file(self):
         self.database.close()

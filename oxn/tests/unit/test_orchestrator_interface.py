@@ -1,5 +1,5 @@
 import unittest
-from typing import List, Optional
+from typing import Dict, List, Optional
 from unittest import mock
 
 import yaml
@@ -9,7 +9,13 @@ from kubernetes.client.exceptions import ApiException
 from oxn.common.errors import OrchestratorException, OrchestratorResourceNotFoundException, OxnException
 from oxn.core.validation import validate_syntax
 from oxn.models.orchestrator import Orchestrator
-from oxn.models.workload import AutoscalerSettings, ContainerResources, WorkloadInstance, WorkloadSelector
+from oxn.models.workload import (
+    AutoscalerSettings,
+    ContainerLog,
+    ContainerResources,
+    WorkloadInstance,
+    WorkloadSelector,
+)
 from oxn.orchestration.kubernetes_orchestrator import MANAGED_BY, PROMETHEUS, KubernetesOrchestrator
 from oxn.steering.steering_controller import SIDECAR_CONTAINER_NAME, SteeringController
 from oxn.tests.unit.spec_mocks import kubernetes_experiment
@@ -340,6 +346,61 @@ class KubernetesOrchestratorTest(unittest.TestCase):
             [WorkloadInstance(name="ad-0", namespace="sue", state="Running", running=True)],
         )
         self.core.list_namespaced_pod.assert_called_once_with("sue", label_selector="app.kubernetes.io/name=ad")
+
+    def _pods_with_containers(self, restarts: Dict[str, int]) -> None:
+        self.core.list_namespaced_pod.return_value = client.V1PodList(
+            items=[
+                client.V1Pod(
+                    metadata=client.V1ObjectMeta(name="collector-0", namespace="sue"),
+                    spec=client.V1PodSpec(containers=[client.V1Container(name=name) for name in restarts]),
+                    status=client.V1PodStatus(
+                        container_statuses=[
+                            client.V1ContainerStatus(name=name, restart_count=count, image="", image_id="", ready=True)
+                            for name, count in restarts.items()
+                        ]
+                    ),
+                )
+            ]
+        )
+        self.core.read_namespaced_pod_log.side_effect = lambda pod, namespace, container, previous, **_: (
+            f"{container} {'previous' if previous else 'current'}"
+        )
+
+    def test_logs_are_read_from_every_container_with_timestamps(self):
+        self._pods_with_containers({"otel": 0, "sidecar": 0})
+        logs = self.orchestrator.get_logs(WORKLOAD, tail_lines=100)
+        self.assertEqual(
+            logs,
+            [
+                ContainerLog(
+                    instance="collector-0", namespace="sue", container="otel", previous=False, text="otel current"
+                ),
+                ContainerLog(
+                    instance="collector-0", namespace="sue", container="sidecar", previous=False, text="sidecar current"
+                ),
+            ],
+        )
+        self.assertEqual(
+            self.core.read_namespaced_pod_log.call_args.kwargs,
+            {"container": "sidecar", "previous": False, "tail_lines": 100, "timestamps": True},
+        )
+
+    def test_a_restarted_container_gets_its_previous_log_first(self):
+        self._pods_with_containers({"otel": 2, "sidecar": 0})
+        logs = self.orchestrator.get_logs(WORKLOAD, container="otel")
+        self.assertEqual(
+            [(log.container, log.previous, log.text) for log in logs],
+            [
+                ("otel", True, "otel previous"),
+                ("otel", False, "otel current"),
+            ],
+        )
+
+    def test_logs_of_a_container_the_pods_lack_are_not_found(self):
+        self._pods_with_containers({"otel": 0})
+        with self.assertRaises(OrchestratorResourceNotFoundException):
+            self.orchestrator.get_logs(WORKLOAD, container="other")
+        self.core.read_namespaced_pod_log.assert_not_called()
 
     def test_environment_variables_are_read_from_the_main_container(self):
         found = self._deployment("ad", SIDECAR_CONTAINER_NAME)

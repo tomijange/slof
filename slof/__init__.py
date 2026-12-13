@@ -10,6 +10,7 @@ client.
     exp = slof.load("oxn.sqlite", 3)           # one experiment, the latest without an id
     exp.summary(by="variant")                  # attainment against costs, with the Pareto front
     slof.plot.tradeoff(exp, x="carbon")        # the figure of it
+    slof.logs("oxn.sqlite", 3)                 # the container logs of its runs, failed ones included
 
 The SQLAlchemy models of the database are in slof.models, for queries of your own:
 
@@ -25,9 +26,9 @@ from typing import Any
 
 from slof.database import DEFAULT_DATABASE, connect
 
-__all__ = ["DEFAULT_DATABASE", "ExperimentResults", "connect", "experiments", "load", "pareto", "plot"]
+__all__ = ["DEFAULT_DATABASE", "ExperimentResults", "connect", "experiments", "load", "logs", "pareto", "plot"]
 
-_EVALUATION = {"ExperimentResults", "experiments", "load", "pareto"}
+_EVALUATION = {"ExperimentResults", "experiments", "load", "logs", "pareto"}
 
 
 def __getattr__(name: str) -> Any:

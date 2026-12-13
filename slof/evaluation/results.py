@@ -164,6 +164,41 @@ def experiments(database: Union[str, Engine] = DEFAULT_DATABASE) -> pd.DataFrame
     return pd.DataFrame(rows)
 
 
+def logs(database: Union[str, Engine] = DEFAULT_DATABASE, experiment: Optional[int] = None) -> pd.DataFrame:
+    """
+    The container logs the runs of an experiment stored, the latest experiment by default: run, variant, status,
+    namespace, pod, container, previous, captured_at and text, one row per container log
+
+    Unlike the frames of load, it covers failed runs as well, whose logs tell why they failed. Split text into lines
+    with text.str.splitlines() and frame.explode.
+    """
+    from slof.models import Log, Run
+
+    engine = _open(database)
+    experiment_id = latest_experiment(engine) if experiment is None else experiment
+    query = (
+        select(
+            Log.run_id.label("run"),
+            Run.variant,
+            Run.status,
+            Log.namespace,
+            Log.pod,
+            Log.container,
+            Log.previous,
+            Log.captured_at,
+            Log.text,
+        )
+        .join(Run, Run.id == Log.run_id)
+        .where(Run.experiment_id == experiment_id)
+        .order_by(Log.run_id, Log.namespace, Log.pod, Log.container, Log.previous.desc())
+    )
+    frame = pd.read_sql(query, engine)
+    # the members of RunStatus are str already, so astype(str) would keep them and print RunStatus.FAILED
+    frame["status"] = frame["status"].map(lambda status: getattr(status, "value", status))
+    frame["previous"] = frame["previous"].astype(bool)
+    return frame
+
+
 class ExperimentResults:
     """The runs of one experiment, its SLOs and costs, read lazily and cached"""
 

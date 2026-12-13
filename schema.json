@@ -602,6 +602,104 @@
       "title": "CarbonIntensityCurve",
       "type": "object"
     },
+    "ContainerLogs": {
+      "additionalProperties": false,
+      "description": "The pods whose container logs oxn stores with every run, read before the SUE is torn down, also when the run\nfailed. Pods that are gone by then are not covered",
+      "properties": {
+        "namespace": {
+          "anyOf": [
+            {
+              "title": "Namespace",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Namespace"
+        },
+        "label_selector": {
+          "anyOf": [
+            {
+              "description": "The label key, for example app.kubernetes.io/name",
+              "title": "Label Selector",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Label Selector",
+          "description": "The label key, for example app.kubernetes.io/name"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "description": "The value of the label, for example opentelemetry-collector. Any pod with it counts, of any kind of workload",
+              "title": "Label",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Label",
+          "description": "The value of the label, for example opentelemetry-collector. Any pod with it counts, of any kind of workload"
+        },
+        "container": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The container to read, every container of the pod if empty",
+              "title": "Container"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Container",
+          "description": "The container to read, every container of the pod if empty"
+        },
+        "tail_lines": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": 10000,
+              "description": "The last lines of each log to keep, null for all that Kubernetes keeps. Each line starts with its time",
+              "title": "Tail Lines"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Tail Lines",
+          "description": "The last lines of each log to keep, null for all that Kubernetes keeps. Each line starts with its time"
+        }
+      },
+      "required": [
+        "namespace",
+        "label_selector",
+        "label"
+      ],
+      "title": "ContainerLogs",
+      "type": "object"
+    },
     "Cost": {
       "additionalProperties": false,
       "description": "A cost of a run, aggregated over the evaluation window from its query or from a response of the spec",
@@ -1561,6 +1659,30 @@
             }
           ],
           "description": "How slof evaluate weighs the runs: the window and the costs the SLOs are traded against"
+        },
+        "logs": {
+          "anyOf": [
+            {
+              "description": "Container logs to store with every run, for finding out later what went wrong in it",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContainerLogs"
+                  },
+                  {
+                    "$ref": "#/$defs/Placeholder"
+                  }
+                ]
+              },
+              "title": "Logs",
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Placeholder"
+            }
+          ],
+          "title": "Logs",
+          "description": "Container logs to store with every run, for finding out later what went wrong in it"
         }
       },
       "required": [

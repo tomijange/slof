@@ -45,6 +45,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 38-in-place-resize
 39-setup-treatments-outlast-the-load
 40-evaluation-api
+42-container-logs
 ```
 
 ## In order
@@ -91,6 +92,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 38 | [In-place resize in carbon-aware scaling](38-in-place-resize.md) | `carbon_autoscale` changes requests and limits in the running pods through their resize subresource, so no pod restarts, instead of in the pod template, which rolled out new pods. `set_resources` leaves a container alone if it has the same quantities |
 | 39 | [Setup treatments outlast the load](39-setup-treatments-outlast-the-load.md) | Setup treatments stay in place until Locust has stopped, so reverting a variant's image no longer fails requests at the end of the load. Load treatments are still cleaned under load |
 | 40 | [Evaluation API and figures](40-evaluation-api.md) | `slof.load` gives the results of an experiment as pandas frames keyed by run, variant, repetition and factors: measured data, SLIs over time, attainment, costs, the trade-off per variant and refined objectives. `slof.plot` draws timelines, trade-offs and attainment curves, and `slof evaluate` writes them with the report. Replaces `slof.evaluation.evaluate` |
+| 42 | [Container logs](42-container-logs.md) | `logs` in the spec stores the container logs of chosen pods with every run, completed or failed, including the log before a restart. `slof.logs` reads them |
 
 ## GOXN and now
 
@@ -121,6 +123,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | Length of a run | The times of the spec | The times of the spec, or `--time-factor` times faster to try a spec during development | [33](33-time-factor.md#the-option) | [Experiments](../experiments.md#running-an-experiment) |
 | Watching a run | Only the log, responses after the run | `--dashboard`, a live Grafana dashboard per run, kept pinned afterwards | [24](24-live-dashboard.md#the-dashboard) | [Experiments](../experiments.md#live-dashboard) |
 | Load generator | In `system-under-evaluation` or in the `oxn` process with gevent, untagged image, only the first locust file, no metrics, pods outlive a failed run | Always in the cluster, in `oxn-loadgen`, `locustio/locust:2.37.9` or `loadgen.image`, every locust file and data file, `locust_*` metrics scraped by Prometheus, removed after an error. `oxn` does not import Locust or gevent | [25](25-in-cluster-locust.md#own-namespace), [29](29-locust-image.md#the-image-field), [35](35-in-cluster-locust-only.md#locust-in-the-cluster-only) | [Locust](../tools/locust.md#managed-by-oxn), [Experiment design](../experiment-design.md#what-gets-measured) |
+| Logs of the SUE | Gone with the SUE | The container logs of the pods in `logs`, stored with every run, failed ones included, and read with `slof.logs` | [42](42-container-logs.md#the-logs-section) | [Experiments](../experiments.md#container-logs) |
 | Missing data | A response without data aborts the run | It is skipped with a warning | [6](06-skip-missing-responses.md#skipping-responses-without-data) | [Experiments](../experiments.md#results) |
 | Resource accounting | `--accounting` with Docker container statistics | Removed, CPU and energy come from responses | [12](12-remove-docker-compose.md#resource-accounting) | [Experiment design](../experiment-design.md#responses) |
 | Logging | One uncoloured format, some modules on the root logger | Module loggers, coloured console, timings | [7](07-logging.md#console-format) | [Experiments](../experiments.md#running-an-experiment) |
@@ -160,6 +163,7 @@ What the changes so far leave open:
 | There are no migrations of the database, a killed run stays `running`, and a failed run has no treatment rows. | [34](34-sqlite-results.md#known-limitations) |
 | Composite SLOs and other metric sources are rejected, refined objectives use the lowest attainment instead of a confidence interval, and carbon cannot weigh a static variant with the curve of a treated one. | [36](36-slo-evaluation.md#known-limitations) |
 | `t` stays on the timeline of a sped-up run, saving large figures is slow, and there is no interactive dashboard of results. | [40](40-evaluation-api.md#known-limitations) |
+| Logs of pods that are gone when a run ends, lines Kubernetes already rotated away, and the logs of interrupted runs are not stored. | [42](42-container-logs.md#known-limitations) |
 
 ## Writing a change page
 
