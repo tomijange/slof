@@ -239,7 +239,9 @@ def tradeoff(
     if baseline is not None:
         columns += ["saved", "saved_min", "saved_max", "attained_change"]
     if variants.empty:
-        return pd.DataFrame(columns=columns)
+        # typed, so a mask of a flag selects rows of the empty frame and not columns
+        flags = ("met", "on_front", "on_view_front", "cheapest_met", "knee")
+        return pd.DataFrame(columns=columns).astype({flag: bool for flag in flags})
     column = info.column
     frame = pd.DataFrame(
         {

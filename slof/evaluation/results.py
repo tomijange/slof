@@ -18,16 +18,15 @@ start of the run's window, so the runs of an experiment line up.
 import dataclasses
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional, Sequence, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
 import yaml
-from sqlalchemy import Engine, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine
 
 from slof.database import DEFAULT_DATABASE, connect
-from slof.evaluation.config import EvaluationConfig, Window, from_spec_yaml
+from slof.evaluation.config import Cost, EvaluationConfig, Window, from_spec_yaml
 from slof.evaluation.costs import JOULES_PER_KWH, aggregate, intensity_at, steps_of
 from slof.evaluation.curves import replayed, weighed_with
 from slof.evaluation.data import (
@@ -35,15 +34,21 @@ from slof.evaluation.data import (
     ExperimentData,
     RunWindow,
     carbon_records,
+    experiment_rows,
     intensity_records,
     latest_experiment,
     load_experiment,
+    loadgen_of_runs,
+    logs_of_experiment,
+    records_of_runs,
+    responses_of_runs,
     samples_of_runs,
+    spans_of_runs,
+    treatments_of_runs,
 )
 from slof.evaluation.indicators import SliData, sli_data
 from slof.evaluation.objectives import attain, attainment_ratio
 from slof.evaluation.optimize import optimize_target, optimize_value, pareto
-from slof.models import LoadgenStat, Response, Span, Treatment, TreatmentRecord
 from slof.openslo import (
     BudgetingMethod,
     Objective,
@@ -88,10 +93,32 @@ class ObjectiveInfo:
 @dataclass
 class _Cache:
     samples: Dict[str, pd.DataFrame] = field(default_factory=dict)
-    sli: Dict[tuple, Optional[SliData]] = field(default_factory=dict)
+    sli: Dict[Tuple[int, str], Optional[SliData]] = field(default_factory=dict)
     intensity: Dict[int, pd.DataFrame] = field(default_factory=dict)
-    frames: Dict[tuple, pd.DataFrame] = field(default_factory=dict)
+    frames: Dict[Tuple[Any, ...], pd.DataFrame] = field(default_factory=dict)
     """attainment, costs and refine, which every summary and figure needs"""
+
+
+@dataclass(frozen=True, eq=False)
+class Weighing:
+    """How the results of with_curve weigh the carbon of their runs: with one replayed curve instead of their own"""
+
+    curve: str
+    reference: pd.DataFrame
+    """trace_time and intensity of a run that replayed the curve"""
+    own: "ExperimentResults"
+    """The results with each run's own curve, which with_curve(None) gives back"""
+    weighed: int
+    """Runs that did not follow the bands, weighed with the curve"""
+    left_out: int
+    """Runs that followed the bands of another curve"""
+
+    def note(self) -> str:
+        left_out = f", {self.left_out} runs that followed another curve left out" if self.left_out else ""
+        return (
+            f"carbon weighed with the curve of {self.curve}: {self.weighed} runs that did not follow it by the "
+            f"curve's intensity at their trace times{left_out}"
+        )
 
 
 def _of_run(frame: pd.DataFrame, run_id: int) -> pd.DataFrame:
@@ -144,27 +171,7 @@ def load(
 
 def experiments(database: Union[str, Engine] = DEFAULT_DATABASE) -> pd.DataFrame:
     """One row per experiment of a database: id, spec, start, time factor and how many runs completed or not"""
-    from slof.models import Experiment, Run
-
-    engine = _open(database)
-    with Session(engine) as session:
-        rows = []
-        for experiment in session.scalars(select(Experiment).order_by(Experiment.id)):
-            statuses = session.execute(
-                select(Run.status, func.count()).where(Run.experiment_id == experiment.id).group_by(Run.status)
-            ).all()
-            counts = {status: count for status, count in statuses}
-            rows.append(
-                {
-                    "experiment": experiment.id,
-                    "spec_path": experiment.spec_path,
-                    "started_at": pd.Timestamp(experiment.started_at, unit="s", tz="UTC"),
-                    "time_factor": experiment.time_factor,
-                    "runs_per_variant": experiment.runs_per_variant,
-                    **{status.value: count for status, count in counts.items()},
-                }
-            )
-    return pd.DataFrame(rows)
+    return experiment_rows(_open(database))
 
 
 def logs(database: Union[str, Engine] = DEFAULT_DATABASE, experiment: Optional[int] = None) -> pd.DataFrame:
@@ -175,38 +182,20 @@ def logs(database: Union[str, Engine] = DEFAULT_DATABASE, experiment: Optional[i
     Unlike the frames of load, it covers failed runs as well, whose logs tell why they failed. Split text into lines
     with text.str.splitlines() and frame.explode.
     """
-    from slof.models import Log, Run
-
     engine = _open(database)
-    experiment_id = latest_experiment(engine) if experiment is None else experiment
-    query = (
-        select(
-            Log.run_id.label("run"),
-            Run.variant,
-            Run.status,
-            Log.namespace,
-            Log.pod,
-            Log.container,
-            Log.previous,
-            Log.captured_at,
-            Log.text,
-        )
-        .join(Run, Run.id == Log.run_id)
-        .where(Run.experiment_id == experiment_id)
-        .order_by(Log.run_id, Log.namespace, Log.pod, Log.container, Log.previous.desc())
-    )
-    frame = pd.read_sql(query, engine)
-    # the members of RunStatus are str already, so astype(str) would keep them and print RunStatus.FAILED
-    frame["status"] = frame["status"].map(lambda status: getattr(status, "value", status))
-    frame["previous"] = frame["previous"].astype(bool)
-    return frame
+    return logs_of_experiment(engine, latest_experiment(engine) if experiment is None else experiment)
 
 
 class ExperimentResults:
     """The runs of one experiment, its SLOs and costs, read lazily and cached"""
 
     def __init__(
-        self, engine: Engine, experiment: ExperimentData, slos: Optional[SloSet], config: EvaluationConfig
+        self,
+        engine: Engine,
+        experiment: ExperimentData,
+        slos: Optional[SloSet],
+        config: EvaluationConfig,
+        weighing: Optional[Weighing] = None,
     ) -> None:
         self.engine = engine
         self.experiment = experiment
@@ -214,25 +203,23 @@ class ExperimentResults:
         """The OpenSLO SLOs the runs are judged against, None if the experiment has none"""
         self.config = config
         """The evaluation section: window and costs"""
+        self.weighing = weighing
+        """The curve with_curve weighs every run's carbon with. None: each run's own"""
         self._cache = _Cache()
-        self.curve: Optional[str] = None
-        """The replayed curve every run's carbon is weighed with, see with_curve. None: each run's own"""
-        self._reference = pd.DataFrame(columns=["trace_time", "intensity"])
-        """The evaluations of the curve, from a run that replayed it"""
-        self._own: Optional["ExperimentResults"] = None
-        """For a view of with_curve, the results with each run's own curve"""
-        self.warnings: List[str] = [f"not evaluated: {reason}" for reason in experiment.skipped]
-        """What limits the results: skipped runs, missing data, a time factor, a single run per variant"""
+        self._notes: List[str] = []
+        """The warnings known without reading samples"""
         if experiment.time_factor != 1:
-            self.warnings.insert(
-                0,
+            self._notes.append(
                 f"time factor {experiment.time_factor:g}: a development run, not comparable to a full run. "
-                "Time slices are divided by the factor as well.",
+                "Time slices are divided by the factor as well."
             )
+        self._notes += [f"not evaluated: {reason}" for reason in experiment.skipped]
         if experiment.runs_per_variant < 2:
-            self.warnings.append("one run per variant: nothing shows the spread between runs")
+            self._notes.append("one run per variant: nothing shows the spread between runs")
         if not experiment.runs:
-            self.warnings.append("no completed run with a load window")
+            self._notes.append("no completed run with a load window")
+        if weighing is not None:
+            self._notes.append(weighing.note())
         self.factors: List[str] = list(dict.fromkeys(axis for run in experiment.runs for axis in run.factors))
         """The axes of the matrix, which every frame has as columns"""
         self.objectives: List[ObjectiveInfo] = self._objectives()
@@ -246,6 +233,37 @@ class ExperimentResults:
             f"<ExperimentResults experiment {self.id}: {len(self.experiment.runs)} runs, "
             f"{len(self.variants)} variants, {len(self.objectives)} objectives, {len(self.config.costs)} costs>"
         )
+
+    @property
+    def warnings(self) -> List[str]:
+        """
+        What limits the results: a time factor, skipped runs, a single run per variant, the curve of with_curve, and
+        SLIs and costs a run recorded no samples for. Reads the SLIs and costs of every run, as summary does
+        """
+        return self._notes + self._missing_slis() + self._missing_costs()
+
+    def _missing_slis(self) -> List[str]:
+        if self.slos is None:
+            return []
+        indicators = self.slos.indicators()
+        missing = []
+        for run in self.experiment.runs:
+            for sli in dict.fromkeys(info.sli for info in self.objectives):
+                if self._sli_data(run, sli) is None:
+                    sources = indicators[sli].spec.sources()
+                    responses = ", ".join(source_response(sli, role, source) for role, source in sources)
+                    missing.append(f"run {run.id} recorded no samples for SLI {sli} ({responses})")
+        return missing
+
+    def _missing_costs(self) -> List[str]:
+        responses = self.config.cost_responses()
+        costs = self.costs()
+        return [
+            f"run {row['run']} has no {cost.name}, see the response {responses[cost.name]}"
+            for _, row in costs.iterrows()
+            for cost in self.config.costs
+            if pd.isna(row[cost.name])
+        ]
 
     # --- the experiment ----------------------------------------------------------------------------------------------
 
@@ -316,20 +334,7 @@ class ExperimentResults:
 
     def responses(self) -> pd.DataFrame:
         """Every response the runs captured: response, type, runs that have it, rows over all runs"""
-        query = (
-            select(
-                Response.name.label("response"),
-                Response.type,
-                func.count(Response.run_id).label("runs"),
-                func.sum(Response.rows).label("rows"),
-            )
-            .where(Response.run_id.in_(self._run_ids()))
-            .group_by(Response.name, Response.type)
-            .order_by(Response.name)
-        )
-        frame = pd.read_sql(query, self.engine)
-        frame["type"] = frame["type"].astype(str)
-        return frame
+        return responses_of_runs(self.engine, self._run_ids())
 
     def _samples(self, response: str) -> pd.DataFrame:
         if response not in self._cache.samples:
@@ -352,35 +357,14 @@ class ExperimentResults:
 
     def spans(self, response: str) -> pd.DataFrame:
         """The spans of a trace response: keys, t (of the span's start), trace_id, span_id, operation, service, ..."""
-        query = select(
-            Span.run_id.label("run"),
-            Span.trace_id,
-            Span.span_id,
-            Span.operation,
-            Span.service,
-            Span.start_us,
-            Span.duration_us,
-        ).where(Span.run_id.in_(self._run_ids()), Span.response_name == response)
-        frame = pd.read_sql(query, self.engine)
-        frame["timestamp"] = frame["start_us"] / 1e6
-        return self._with_keys(frame)
+        return self._with_keys(spans_of_runs(self.engine, self._run_ids(), response))
 
     def treatments(self) -> pd.DataFrame:
         """Every treatment of every run: keys, treatment, action, stage, params, started_at and ended_at in t"""
-        query = select(
-            Treatment.run_id.label("run"),
-            Treatment.name.label("treatment"),
-            Treatment.action,
-            Treatment.stage,
-            Treatment.params,
-            Treatment.started_at,
-            Treatment.ended_at,
-        ).where(Treatment.run_id.in_(self._run_ids()))
-        frame = self._with_keys(pd.read_sql(query, self.engine), start_column=None)
+        frame = self._with_keys(treatments_of_runs(self.engine, self._run_ids()), start_column=None)
         starts = frame.run.map({run.id: run.start for run in self.experiment.runs})
         frame["started_at"] = frame["started_at"] - starts
         frame["ended_at"] = frame["ended_at"] - starts
-        frame["params"] = frame["params"].map(lambda value: yaml.safe_load(value) if isinstance(value, str) else value)
         return frame
 
     def records(self, treatment: Optional[str] = None) -> pd.DataFrame:
@@ -388,34 +372,15 @@ class ExperimentResults:
         What the treatments recorded, such as every evaluation of carbon_autoscale: keys, t, timestamp, treatment and
         one column per field of the records
         """
-        query = select(
-            TreatmentRecord.run_id.label("run"),
-            TreatmentRecord.treatment_name.label("treatment"),
-            TreatmentRecord.timestamp,
-            TreatmentRecord.data,
-        ).where(TreatmentRecord.run_id.in_(self._run_ids()))
-        if treatment is not None:
-            query = query.where(TreatmentRecord.treatment_name == treatment)
-        frame = pd.read_sql(query.order_by(TreatmentRecord.run_id, TreatmentRecord.timestamp), self.engine)
-        data = frame.pop("data").map(lambda value: yaml.safe_load(value) if isinstance(value, str) else value)
+        frame = records_of_runs(self.engine, self._run_ids(), treatment)
+        data = frame.pop("data")
         fields = pd.json_normalize(list(data)) if len(data) else pd.DataFrame()
         frame = pd.concat([frame, fields.drop(columns=[c for c in fields if c in frame], errors="ignore")], axis=1)
         return self._with_keys(frame)
 
     def loadgen(self) -> pd.DataFrame:
         """The request statistics of the load generator per endpoint: keys, method, name, requests, failures, times"""
-        query = select(
-            LoadgenStat.run_id.label("run"),
-            LoadgenStat.method,
-            LoadgenStat.name,
-            LoadgenStat.requests,
-            LoadgenStat.failures,
-            LoadgenStat.avg_response_time,
-            LoadgenStat.min_response_time,
-            LoadgenStat.max_response_time,
-            LoadgenStat.median_response_time,
-        ).where(LoadgenStat.run_id.in_(self._run_ids()))
-        return self._with_keys(pd.read_sql(query, self.engine), start_column=None)
+        return self._with_keys(loadgen_of_runs(self.engine, self._run_ids()), start_column=None)
 
     def intensity(self) -> pd.DataFrame:
         """
@@ -431,11 +396,11 @@ class ExperimentResults:
 
     def _intensity(self, run_id: int) -> pd.DataFrame:
         if run_id not in self._cache.intensity:
-            if self.curve is None:
+            if self.weighing is None:
                 self._cache.intensity[run_id] = intensity_records(self.engine, run_id)
             else:
                 own = self._carbon_records()
-                self._cache.intensity[run_id] = weighed_with(_of_run(own, run_id), self._reference)
+                self._cache.intensity[run_id] = weighed_with(_of_run(own, run_id), self.weighing.reference)
         return self._cache.intensity[run_id]
 
     def _carbon_records(self) -> pd.DataFrame:
@@ -464,6 +429,11 @@ class ExperimentResults:
         return pd.DataFrame(rows, columns=self.keys + ["curve", "follows"])
 
     @property
+    def curve(self) -> Optional[str]:
+        """The replayed curve every run's carbon is weighed with, see with_curve. None: each run's own"""
+        return self.weighing.curve if self.weighing is not None else None
+
+    @property
     def curves(self) -> List[str]:
         """The curves the runs replayed, in the order they ran first"""
         return list(dict.fromkeys(self.replayed()["curve"]))
@@ -476,30 +446,29 @@ class ExperimentResults:
         trace times. A run that followed the bands of another curve acted on that one, so it is left out. None gives
         each run its own curve, as load does
         """
+        own = self if self.weighing is None else self.weighing.own
         if curve is None:
-            return self if self._own is None else self._own
-        if self._own is not None:
-            return self._own.with_curve(curve)
+            return own
+        if own is not self:
+            return own.with_curve(curve)
         replayed_runs = self.replayed()
         if curve not in self.curves:
             known = ", ".join(self.curves) or "none, the experiment has no experiment.carbon"
             raise EvaluationError(f"no run replayed the curve {curve}, the curves are: {known}")
         mine = replayed_runs[replayed_runs["curve"] == curve]
-        other = replayed_runs[(replayed_runs["curve"] != curve) & replayed_runs["follows"]]
+        other = set(replayed_runs.loc[(replayed_runs["curve"] != curve) & replayed_runs["follows"], "run"])
         records = self._carbon_records()
         reference = records[records["run"] == mine["run"].iloc[0]][["trace_time", "intensity"]]
-        runs = [run for run in self.experiment.runs if run.id not in set(other["run"])]
-        view = ExperimentResults(self.engine, dataclasses.replace(self.experiment, runs=runs), self.slos, self.config)
-        view.curve = curve
-        view._own = self
-        view._reference = reference.reset_index(drop=True)
-        weighed = len(runs) - int(mine["follows"].sum())
-        view.warnings.append(
-            f"carbon weighed with the curve of {curve}: {weighed} runs that did not follow it by the curve's intensity "
-            f"at their trace times"
-            + (f", {len(other)} runs that followed another curve left out" if len(other) else "")
+        runs = [run for run in self.experiment.runs if run.id not in other]
+        weighing = Weighing(
+            curve=curve,
+            reference=reference.reset_index(drop=True),
+            own=self,
+            weighed=len(runs) - int(mine["follows"].sum()),
+            left_out=len(other),
         )
-        return view
+        experiment = dataclasses.replace(self.experiment, runs=runs)
+        return ExperimentResults(self.engine, experiment, self.slos, self.config, weighing)
 
     # --- SLOs --------------------------------------------------------------------------------------------------------
 
@@ -563,9 +532,6 @@ class ExperimentResults:
                 for role, source in indicator.spec.sources()
             }
             self._cache.sli[key] = sli_data(indicator, frames, run.start, run.end)
-            if self._cache.sli[key] is None:
-                missing = ", ".join(source_response(sli, role, source) for role, source in indicator.spec.sources())
-                self.warnings.append(f"run {run.id} recorded no samples for SLI {sli} ({missing})")
         return self._cache.sli[key]
 
     def sli(self, name: str) -> pd.DataFrame:
@@ -594,7 +560,7 @@ class ExperimentResults:
         frame = pd.concat(frames) if frames else pd.DataFrame(columns=["run", "timestamp", "value"])
         return self._with_keys(frame)
 
-    def _cached(self, key: tuple, compute) -> pd.DataFrame:
+    def _cached(self, key: Tuple[Any, ...], compute: Callable[[], pd.DataFrame]) -> pd.DataFrame:
         if key not in self._cache.frames:
             self._cache.frames[key] = compute()
         return self._cache.frames[key].copy()
@@ -675,7 +641,7 @@ class ExperimentResults:
         """The unit of every cost, by name"""
         return {cost.name: cost.unit for cost in self.config.costs}
 
-    def _cost(self, name: str):
+    def _cost(self, name: str) -> Cost:
         for cost in self.config.costs:
             if cost.name == name:
                 return cost
@@ -695,8 +661,6 @@ class ExperimentResults:
                 frame = _of_run(self._samples(responses[cost.name]), run.id)
                 intensity = self._intensity(run.id) if cost.aggregate == "carbon" else pd.DataFrame()
                 row[cost.name] = aggregate(cost, frame, run.start, run.end, intensity)
-                if row[cost.name] is None:
-                    self.warnings.append(f"run {run.id} has no {cost.name}, see the response {responses[cost.name]}")
             rows.append(row)
         return pd.DataFrame(rows, columns=self.keys + [cost.name for cost in self.config.costs])
 
@@ -743,8 +707,8 @@ class ExperimentResults:
         by run: keys, one column per objective with its attainment, met (every objective met), one column per cost.
 
         by variant: the factors, runs, and per objective its mean attainment, <objective>.min, the run that
-        attained least, and <objective>.max. met is whether every run met every objective, each cost the mean over the runs with
-        <cost>.min and <cost>.max. on_front marks the variants on the Pareto front: no other variant has a higher
+        attained least, and <objective>.max. met is whether every run met every objective, each cost the mean over
+        the runs with <cost>.min and <cost>.max. on_front marks the variants on the Pareto front: no other variant has a higher
         lowest attainment on every objective and lower mean costs at once. With require_met, only variants that met
         every objective can be on the front.
         """
@@ -758,7 +722,8 @@ class ExperimentResults:
         else:
             table = table.assign(met=True)
         columns = [info.column for info in self.objectives]
-        table = table[self.keys + columns + ["met"]]
+        # without evaluated runs, attainment has no objective to pivot to a column
+        table = table.reindex(columns=self.keys + columns + ["met"])
         costs = self.costs()
         table = table.merge(costs[["run"] + list(self.units)], on="run", how="left")
         for column in columns + list(self.units):

@@ -10,6 +10,7 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 import yaml
+from sqlalchemy import delete, update
 from sqlalchemy.orm import Session
 
 import slof
@@ -330,6 +331,39 @@ class EvaluateTest(unittest.TestCase):
         self.assertEqual(["run", "variant", "repetition", "speed"], exp.keys)
         self.assertEqual(["speed=fast", "speed=slow"], exp.variants)
         self.assertTrue(any("run 5" in warning and "failed" in warning for warning in exp.warnings))
+
+    def change(self, *statements) -> None:
+        """Run statements against the database of setUp, which load opens anew"""
+        engine = connect(self.path)
+        with Session(engine) as session, session.begin():
+            for statement in statements:
+                session.execute(statement)
+        engine.dispose()
+
+    def test_warnings_do_not_depend_on_what_was_read_first(self):
+        self.change(
+            delete(MetricSample).where(MetricSample.run_id == 1, MetricSample.response_name == "cost:energy"),
+            delete(MetricSample).where(MetricSample.run_id == 2, MetricSample.response_name == "sli:p95:value"),
+        )
+        first = self.load().warnings
+        exp = self.load()
+        exp.summary(by="variant")
+        self.assertEqual(first, exp.warnings)
+        self.assertIn("run 1 has no energy, see the response cost:energy", first)
+        self.assertTrue(any(w.startswith("run 2 recorded no samples for SLI p95") for w in first), first)
+
+    def test_an_experiment_without_evaluated_runs_has_empty_frames(self):
+        self.change(update(Run).values(status=RunStatus.FAILED))
+        exp = self.load()
+        by_run = exp.summary()
+        self.assertTrue(by_run.empty)
+        self.assertIn("latency", by_run.columns)
+        self.assertTrue(exp.summary(by="variant").empty)
+        self.assertEqual([], exp.front())
+        self.assertIn("no completed run with a load window", exp.warnings)
+        import matplotlib.pyplot as plt
+
+        plt.close(slof.plot.tradeoff(exp))
 
     def test_the_package_exposes_load(self):
         self.assertEqual(4, len(slof.load(self.path, 1).runs))

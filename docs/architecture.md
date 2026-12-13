@@ -44,10 +44,10 @@ After every run, the engine records whether it completed, failed or was interrup
 
 `slof.load` reads a results database without `oxn` and returns an `ExperimentResults` from `slof/evaluation/results.py`. It reads everything lazily and keeps what it read:
 
-1. `data.py` reads the experiment, its completed runs with the window of each, the stored OpenSLO files, the samples of a response for all runs in one query, and the carbon intensity a run replayed. `config.py` reads the `evaluation` section from the stored spec.
+1. `data.py` holds every query of the evaluation: the experiment, its completed runs with the window of each, the stored OpenSLO files, the samples of a response for all runs in one query, the carbon intensity a run replayed, and the treatments, records, spans, logs and load statistics of the runs. `config.py` reads the `evaluation` section from the stored spec.
 2. `openslo.py` parses and resolves the SLOs, or the files given to `load`.
 3. For every run and SLI, `indicators.py` turns the samples of its responses into events, ratios or values. `objectives.py` computes the attainment of every objective by its budgeting method. `costs.py` aggregates the costs.
-4. `results.py` puts the run, variant, repetition and factors in front of every frame and builds the summary per run and variant. `optimize.py` computes the Pareto front and the refined objectives.
+4. `results.py` runs no query of its own. It puts the run, variant, repetition and factors in front of every frame and builds the summary per run and variant. `with_curve` returns new results with a `Weighing`, the curve, the run that replayed it and the results it came from. `optimize.py` computes the Pareto front and the refined objectives.
 5. `plot.py` draws the figures. `report.py` writes the report, the CSV files, the figures and the refined SLOs, which is what `slof evaluate` in `cli.py` does.
 
 ## Orchestrators

@@ -940,7 +940,7 @@ What the figures show comes from `slof.views`, which `slof ui` draws as well: `c
 
 `refined_slos(variant)` returns the SLOs with these objectives. They keep everything of the SLOs as written except the objectives, and carry annotations: `slof/experiment`, `slof/variant`, `slof/factor.<axis>`, `slof/runs`, `slof/margin`, `slof/attained.<objective>` (the lowest attainment), `slof/cost.<name>` (the mean over the runs) and `slof/time-factor` for a sped-up experiment. `slof.openslo.dump` writes them as YAML. They are candidates: run the next experiment with them, or judge an experiment against them with `slof.load(..., slos=[...])`.
 
-`exp.warnings` and the report list runs that were not evaluated, SLIs and costs without samples, a time factor other than 1, and a single run per variant, which says nothing about the spread between runs.
+`exp.warnings` and the report list a time factor other than 1, runs that were not evaluated, a single run per variant, which says nothing about the spread between runs, the curve of `with_curve`, and SLIs and costs a run has no samples for. It reads the SLIs and costs of every run to find those, as `summary` does, so the list is the same whatever was read before.
 
 ### Exploring results in the browser
 
