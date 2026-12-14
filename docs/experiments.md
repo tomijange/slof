@@ -246,7 +246,7 @@ Any treatment can run in either stage. A treatment only applies its change and r
 | `wait` | Time string, like `90s` or `1m30s` | none | Load stage only. How long to wait before the treatment, after the previous load treatment is done |
 | `duration` | Time string | none | Load stage only. How long the treatment stays in place before it is cleaned and the next one starts. Without it, the next one starts right away and the treatment stays until the load ends |
 
-Setup treatments are applied in the order of the spec. The orchestrator then checks that the SUE is ready, so their restarts are over before the load starts. Use this stage for what the whole run should see, such as a sampling rate or a scrape interval.
+Setup treatments are applied in the order of the spec, each after its preconditions are checked. The orchestrator then checks that the SUE is ready, so their restarts are over before the load starts, and the preconditions of the load treatments are checked. Use this stage for what the whole run should see, such as a sampling rate or a scrape interval.
 
 Load treatments run in the order of the spec, after the longest `left_window` of the responses. Each one waits for its `wait`, is injected, and, with a `duration`, is cleaned when the duration is over. Then the next one starts. A load treatment without a `duration` stays in place, so later ones run on top of it. This builds sequences, for example scaling a service step by step to emulate an autoscaler, with a fault on top:
 

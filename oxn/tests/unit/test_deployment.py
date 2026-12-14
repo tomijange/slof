@@ -373,6 +373,26 @@ class EngineOrderTest(unittest.TestCase):
         self.assertLess(names.index("orchestrator().orchestrate"), names.index("runner().apply_setup_treatments"))
         self.assertLess(names.index("runner().apply_setup_treatments"), names.index("generator"))
 
+    def test_setup_preconditions_are_checked_before_the_setup_treatments(self):
+        calls = mock.MagicMock()
+        calls.runner.return_value.treatments = {}
+        calls.runner.return_value.check_preconditions.side_effect = lambda stage: calls.check(stage)
+        calls.generator.return_value.start.side_effect = KeyboardInterrupt
+        engine = Engine(configuration_path="spec.yml")
+        engine.variants = single_variant()
+        mock_database(self)
+        with (
+            mock.patch("oxn.core.engine.KubernetesOrchestrator", calls.orchestrator),
+            mock.patch("oxn.core.engine.LocustKubernetesLoadgenerator", calls.generator),
+            mock.patch("oxn.core.engine.ExperimentRunner", calls.runner),
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                engine.run(runs=1, orchestration_timeout=1)
+        steps = [
+            (name, args) for name, args, _ in calls.mock_calls if name in ("check", "runner().apply_setup_treatments")
+        ]
+        self.assertEqual(steps, [("check", ("setup",)), ("runner().apply_setup_treatments", ()), ("check", ("load",))])
+
 
 class EngineStoreTest(unittest.TestCase):
     def _run(self, runner):

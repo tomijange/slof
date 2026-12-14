@@ -266,7 +266,9 @@ class Engine:
         self._enter(Phase.ORCHESTRATION)
         self.orchestrator.orchestrate()
         self._enter(Phase.PREPARATION)
-        # setup treatments patch the deployed SUE, so they run after orchestration
+        # setup treatments patch the deployed SUE, so they run after orchestration. Their preconditions are checked
+        # before they are applied, as their own changes could fail them
+        self.runner.check_preconditions("setup")
         self.runner.apply_setup_treatments()
         if not self.orchestrator.ready(expected_services=None, timeout=orchestration_timeout):
             self.runner.clean_treatments()
@@ -277,13 +279,7 @@ class Engine:
         logger.info(f"Started sue after {time.monotonic() - run_start:.0f}s")
         # resolves the address of the load target, so the SUE has to exist already
         self.generator = LocustKubernetesLoadgenerator(orchestrator=self.orchestrator, config=self.spec)
-        for treatment in self.runner.treatments.values():
-            logger.debug(f"Checking preconditions of treatment {treatment.name}")
-            if not treatment.preconditions():
-                raise OxnException(
-                    message=f"Error while checking preconditions for treatment {treatment.name} which is class {treatment.__class__}",
-                    explanation="\n".join(treatment.messages),
-                )
+        self.runner.check_preconditions("load")
         # entered before start(), so teardown() also kills a generator that fails or is interrupted while starting
         self._enter(Phase.LOAD)
         self.generator.start()

@@ -123,7 +123,8 @@ class Treatment(abc.ABC, Generic[P]):
         Preconditions can be anything that is required for the treatment to successfully execute,
         such as third-party software. An implementation of this message should populate the messages
         instance variable to provide helpful error messages in case of unmet preconditions.
-        The runner checks them after the deploy and the setup treatments, before the load starts.
+        The engine checks them after the deploy: those of a setup treatment before it is applied, those of a load
+        treatment after the setup treatments, before the load starts.
 
         :return: A boolean indicating if the preconditions for this treatment are met
         """

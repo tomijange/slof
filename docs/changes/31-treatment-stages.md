@@ -67,6 +67,8 @@ treatments:
 
 The engine calls them where it called the old methods, so the run order is the same: deploy, setup treatments, readiness and preconditions, load, load treatments, cleaning, right window. `on_change` still fires when a load treatment starts and ends, for `--dashboard`. A treatment's `start` is set when it is injected and its `end` when it is cleaned, so the labels in the data cover the time it was in place. `_label` skips a treatment without both and logs a warning, which only happens if a run did not get that far.
 
+> **Note:** since [57](57-setup-preconditions.md), the preconditions of the setup treatments are checked before they are applied.
+
 **Why.** Cleaning in reverse order makes stacked treatments safe. `scale_deployment` and `deployment_resources` save the state they find on inject and restore it on clean. If two of them change the same deployment, the second one saved the state the first one set, so cleaning the second one first and then the first one leaves the deployment as the chart made it.
 
 **What this breaks.** Code that called the old runner methods has to call the new ones.

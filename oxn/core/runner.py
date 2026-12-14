@@ -137,6 +137,23 @@ class ExperimentRunner:
         if on_change is not None:
             on_change()
 
+    def check_preconditions(self, stage: TreatmentStage) -> None:
+        """
+        Raise if a treatment of the stage does not meet its preconditions
+
+        The engine checks the setup treatments before it applies them, as their own changes can fail them: the
+        autoscalers carbon_autoscale creates in mode hpa are the ones its preconditions look for. It checks the load
+        treatments after the setup ones are applied and the SUE is ready, which is what they run on.
+        """
+        for treatment, _ in self._stage(stage):
+            logger.debug(f"Checking preconditions of treatment {treatment.name}")
+            if not treatment.preconditions():
+                raise OxnException(
+                    message=f"Error while checking preconditions for treatment {treatment.name} which is class "
+                    f"{treatment.__class__}",
+                    explanation="\n".join(treatment.messages),
+                )
+
     def apply_setup_treatments(self) -> None:
         """Inject the setup treatments in the order of the spec. They stay until clean_treatments"""
         logger.info("Applying setup treatments")

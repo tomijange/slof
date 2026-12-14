@@ -61,6 +61,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 54-slof-tests
 55-evaluation-functions
 56-carbon-autoscale-params
+57-setup-preconditions
 ```
 
 ## In order
@@ -123,6 +124,7 @@ SLOF builds on [GOXN](https://github.com/JulianLegler/goxn) by Julian Legler. Th
 | 54 | [Tests of slof](54-slof-tests.md) | The unit tests of `slof` move to `slof/tests/`, and a test checks that `slof` and its tests import without `oxn` |
 | 55 | [Evaluation functions](55-evaluation-functions.md) | `attainment.py`, `costs.py` and `curves.py` compute the SLIs, attainment, costs and replayed curves, and `ExperimentResults` reads, caches and adds the keys |
 | 56 | [Params of carbon_autoscale](56-carbon-autoscale-params.md) | The params models of `carbon_autoscale` move to `carbon_autoscale_params.py` |
+| 57 | [Preconditions of setup treatments](57-setup-preconditions.md) | The engine checks the preconditions of a setup treatment before it applies it, so `carbon_autoscale` in mode `hpa` can run as a setup treatment. `ExperimentRunner.check_preconditions(stage)` |
 
 ## GOXN and now
 
@@ -139,7 +141,7 @@ What differs from GOXN today, by area. "Changed in" points to the change pages, 
 | SUE lifecycle | `run_experiment_suite.sh` runs `helm` by hand | A `deployment` section in every spec, `oxn deploy` and `oxn teardown` | [3](03-deployment-section.md#what-deploy-and-teardown-do), [11](11-current-stack-specs.md#deployment-sections) | [Deployments](../deployments.md#shipped-setups) |
 | Images of the SUE | The images the charts name, local images built and delivered by hand | `image` deployment steps build and push or import them, `deployment_image` swaps the image of a container | [27](27-deployment-image-treatment.md#the-treatment), [28](28-image-deployment-step.md#the-image-step) | [Deployments](../deployments.md#images), [Experiments](../experiments.md#built-in-treatments) |
 | Resources of the SUE | The requests and limits the charts set | `deployment_resources` changes the CPU and memory requests and limits of a container | [30](30-deployment-resources-treatment.md#the-treatment) | [Experiments](../experiments.md#parameters) |
-| Run order on Kubernetes | Compile-time treatments, then deploy | Deploy, then setup treatments | [3](03-deployment-section.md#changed-run-order-on-kubernetes), [31](31-treatment-stages.md#the-runner-owns-the-timing) | [Architecture](../architecture.md#one-experiment-run) |
+| Run order on Kubernetes | Compile-time treatments, then deploy | Deploy, then the preconditions of the setup treatments, then the setup treatments | [3](03-deployment-section.md#changed-run-order-on-kubernetes), [31](31-treatment-stages.md#the-runner-owns-the-timing), [57](57-setup-preconditions.md#order-of-the-checks) | [Architecture](../architecture.md#one-experiment-run) |
 | Treatment timing | Fixed by the class with `is_runtime()`. Runtime treatments one after another, each sleeping for its `duration` param | `stage`, `wait` and `duration` per spec entry, applied by the runner. Any treatment in either stage, sequences and stacked treatments, cleaned last one first, setup treatments after the load stopped | [31](31-treatment-stages.md#stage-wait-and-duration), [39](39-setup-treatments-outlast-the-load.md#cleaning-by-stage) | [Experiments](../experiments.md#when-treatments-run) |
 | Carbon-aware scaling | Not possible | `experiment.carbon` replays a fixed intensity curve in bands, which any treatment with `bands` follows, also held fixed for static variants. `carbon_autoscale` scales the services of the application per band, with its records in the database: open loop in mode `replicas`, with resources resized in place, or as the `max_replicas` of a HorizontalPodAutoscaler per service in mode `hpa`, with limits in bands that pin it | [32](32-carbon-autoscale.md#the-treatment), [37](37-carbon-hpa.md#mode-hpa), [38](38-in-place-resize.md#resizing-in-place), [41](41-hpa-pinned-limits.md#pinned-bands), [44](44-carbon-curve.md#the-carbon-section) | [Experiments](../experiments.md#carbon-curve-and-bands) |
 | Cluster access | Direct HTTP to pod and cluster IPs, `oxn` inside the cluster network | Kubernetes API server proxy | [4](04-api-server-proxy.md#the-cluster-proxy) | [Deployments](../deployments.md#reaching-the-cluster-network) |
@@ -176,6 +178,7 @@ What the changes so far leave open:
 | Ruff selects only a small set of rules, and `evaluation/` is not type checked. | [17](17-lint-and-format.md#known-limitations) |
 | After an error or ctrl-c, treatments are only removed with the SUE, so they stay with `--keep-sue`. | [16](16-refactorings.md#known-limitations) |
 | Treatment preconditions, such as whether the target deployment exists, are only checked after the deploy. | [19](19-treatment-params.md#known-limitations) |
+| Setup treatments are checked before the readiness check, so a precondition that needs running pods can find none yet. | [57](57-setup-preconditions.md#known-limitations) |
 | Kubernetes is the only implementation of the `Orchestrator` interface, and the SUE namespace and ConfigMap names are constants in it. | [20](20-orchestrator-interface.md#known-limitations) |
 | `oxn plan` only adds up the load time. | [21](21-experiment-matrix.md#known-limitations) |
 | The notebooks in `evaluation/` read the store keys of the specs before the matrix. | [22](22-matrix-specs.md#known-limitations) |

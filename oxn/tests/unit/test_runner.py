@@ -1,6 +1,7 @@
 import unittest
 from unittest import mock
 
+from oxn.common.errors import OxnException
 from oxn.core.runner import ExperimentRunner
 from oxn.models.treatment import Treatment
 from oxn.models.treatment_spec import TreatmentDescription
@@ -69,6 +70,22 @@ class ScheduleTest(unittest.TestCase):
         self.runner.apply_setup_treatments()
         self.assertEqual(self.events, [("inject", "sampling"), ("inject", "scale")])
         self.assertEqual([t.name for t in self.runner.applied], ["sampling", "scale"])
+
+    def test_preconditions_are_checked_per_stage(self):
+        setup = self.add("autoscaling", stage="setup")
+        load = self.add("fault", duration="1m")
+        self.runner.check_preconditions("setup")
+        setup.preconditions.assert_called_once_with()
+        load.preconditions.assert_not_called()
+
+    def test_unmet_preconditions_raise_with_the_messages_of_the_treatment(self):
+        setup = self.add("autoscaling", stage="setup")
+        setup.preconditions.return_value = False
+        setup.messages = ["ad already has an autoscaler"]
+        with self.assertRaises(OxnException) as raised:
+            self.runner.check_preconditions("setup")
+        self.assertIn("autoscaling", str(raised.exception.message))
+        self.assertEqual(raised.exception.explanation, "ad already has an autoscaler")
 
     def test_load_treatments_wait_and_take_their_duration_one_after_another(self):
         self.add("baseline", duration="2m")
